@@ -125,7 +125,7 @@ const DEFAULT_SETTINGS: ViewerSettings = {
   moveSpeed: 75,
   runMultiplier: 1.6,
   animSpeed: 1.0,
-  stage: 'grid-dark',
+  stage: 'grid-light',
   showShadow: true,
   showHitbox: false,
   showHud: true,
@@ -133,6 +133,16 @@ const DEFAULT_SETTINGS: ViewerSettings = {
   enableJump: true,
   clientMode: false,
 };
+
+function detectSharedClientUrl(): boolean {
+  const params = new URLSearchParams(window.location.search);
+  return Boolean(
+    params.get('s')?.trim() ||
+      params.get('showcase')?.trim() ||
+      params.get('mode') === 'client' ||
+      window.location.hash.startsWith('#share=')
+  );
+}
 
 const MAX_HISTORY = 50;
 
@@ -151,8 +161,12 @@ export const App: React.FC = () => {
   const activeSet = sets.find((s) => s.id === activeSetId) ?? sets[0];
   const mapping = activeSet.mapping;
 
-  const [settings, setSettings] = useState<ViewerSettings>(DEFAULT_SETTINGS);
-  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  const [lockedClientMode] = useState<boolean>(() => detectSharedClientUrl());
+  const [settings, setSettings] = useState<ViewerSettings>(() => ({
+    ...DEFAULT_SETTINGS,
+    clientMode: detectSharedClientUrl(),
+  }));
+  const [theme, setTheme] = useState<'dark' | 'light'>('light');
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [previewClipId, setPreviewClipId] = useState<string | null>(null);
   const [shareOpen, setShareOpen] = useState(false);
@@ -227,9 +241,14 @@ export const App: React.FC = () => {
     showToast('Redone');
   }, [showToast]);
 
-  // Global Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y shortcuts
+  // Global Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y shortcuts (and block Ctrl+S in locked client view)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (lockedClientMode && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        return;
+      }
+      if (lockedClientMode) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -249,7 +268,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [history.past.length, history.future.length, handleUndo, handleRedo]);
+  }, [lockedClientMode, history.past.length, history.future.length, handleUndo, handleRedo]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -839,9 +858,12 @@ export const App: React.FC = () => {
 
   return (
     <div
-      className="app-shell"
+      className={`app-shell ${lockedClientMode ? 'locked-client' : ''}`}
+      onContextMenu={(e) => {
+        if (lockedClientMode) e.preventDefault();
+      }}
       onDragOver={(e) => {
-        if (settings.clientMode) return;
+        if (settings.clientMode || lockedClientMode) return;
         e.preventDefault();
         setGlobalDrag(true);
       }}
@@ -849,7 +871,7 @@ export const App: React.FC = () => {
         if (e.currentTarget === e.target) setGlobalDrag(false);
       }}
       onDrop={(e) => {
-        if (settings.clientMode) return;
+        if (settings.clientMode || lockedClientMode) return;
         e.preventDefault();
         setGlobalDrag(false);
         if (e.dataTransfer.files?.length) {
@@ -953,13 +975,15 @@ export const App: React.FC = () => {
               >
                 {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
               </button>
-              <button
-                type="button"
-                className="header-btn"
-                onClick={() => updateSettings({ clientMode: false })}
-              >
-                <SlidersHorizontal size={13} /> Studio
-              </button>
+              {!lockedClientMode && (
+                <button
+                  type="button"
+                  className="header-btn"
+                  onClick={() => updateSettings({ clientMode: false })}
+                >
+                  <SlidersHorizontal size={13} /> Studio
+                </button>
+              )}
             </>
           ) : (
             <>
@@ -1092,40 +1116,47 @@ export const App: React.FC = () => {
                     )}
                 </p>
                 {errorMsg && <div className="error-banner">{errorMsg}</div>}
-                <div className="empty-actions">
-                  <button
-                    type="button"
-                    className="btn-primary"
-                    onClick={() => emptyFileInputRef.current?.click()}
-                  >
-                    <Upload size={14} /> Open Files
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    onClick={() => emptySlicerInputRef.current?.click()}
-                  >
-                    <Grid3X3 size={14} /> Slice PNG Sheet
-                  </button>
-                </div>
-                <div className="empty-demos">
-                  <span>Or try a demo:</span>
-                  <button
-                    type="button"
-                    className="link-btn"
-                    onClick={() => handleLoadDemo('topdown')}
-                  >
-                    Top-Down
-                  </button>
-                  <span>·</span>
-                  <button
-                    type="button"
-                    className="link-btn"
-                    onClick={() => handleLoadDemo('sidescroller')}
-                  >
-                    Side-Scroller
-                  </button>
-                </div>
+                {!lockedClientMode && (
+                  <>
+                    <div className="empty-actions">
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        onClick={() => emptyFileInputRef.current?.click()}
+                      >
+                        <Upload size={14} /> Open Files
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        onClick={() => emptySlicerInputRef.current?.click()}
+                      >
+                        <Grid3X3 size={14} /> Slice PNG Sheet
+                      </button>
+                    </div>
+                    <div className="empty-demos">
+                      <span>Or try a demo:</span>
+                      <button
+                        type="button"
+                        className="link-btn"
+                        onClick={() => handleLoadDemo('topdown')}
+                      >
+                        Top-Down
+                      </button>
+                      <span>·</span>
+                      <button
+                        type="button"
+                        className="link-btn"
+                        onClick={() => handleLoadDemo('sidescroller')}
+                      >
+                        Side-Scroller
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+              <div className="stage-watermark-pill" aria-hidden="true">
+                made by pipiyopi
               </div>
             </div>
           )}
@@ -1171,7 +1202,7 @@ export const App: React.FC = () => {
         )}
       </div>
 
-      {shareOpen && asset && (
+      {!lockedClientMode && shareOpen && asset && (
         <ShareModal
           asset={asset}
           sets={sets}
@@ -1182,7 +1213,7 @@ export const App: React.FC = () => {
         />
       )}
 
-      {gifExportClipId && asset && asset.clips.length > 0 && (
+      {!lockedClientMode && gifExportClipId && asset && asset.clips.length > 0 && (
         <GifExportModal
           clips={asset.clips}
           initialClipId={gifExportClipId}
@@ -1191,7 +1222,7 @@ export const App: React.FC = () => {
         />
       )}
 
-      {slicerFile && (
+      {!lockedClientMode && slicerFile && (
         <SpriteSheetSlicerModal
           file={slicerFile}
           onClose={() => setSlicerFile(null)}

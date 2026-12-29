@@ -795,6 +795,18 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
         }
       }
 
+      // Subtle creator watermark stamped onto canvas
+      if (settings.stage !== 'chroma-green') {
+        const isLightBg = settings.stage === 'grid-light' || settings.stage === 'solid-light';
+        ctx.save();
+        ctx.font = '500 11px "JetBrains Mono", ui-monospace, monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'bottom';
+        ctx.fillStyle = isLightBg ? 'rgba(9, 9, 11, 0.38)' : 'rgba(255, 255, 255, 0.38)';
+        ctx.fillText('made by pipiyopi', Math.round(viewW / 2), viewH - 18);
+        ctx.restore();
+      }
+
       // Throttled HUD telemetry update (~15Hz)
       if (onHudUpdate && now - st.lastHudTime > 65) {
         st.lastHudTime = now;
@@ -853,7 +865,14 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
 
   return (
     <div ref={containerRef} className="stage-canvas-wrap">
-      <canvas ref={canvasRef} className="stage-canvas" />
+      <canvas
+        ref={canvasRef}
+        className="stage-canvas"
+        draggable={false}
+        onContextMenu={(e) => {
+          if (settings.clientMode) e.preventDefault();
+        }}
+      />
 
       {/* Floating Animation Set Switcher (shown whenever 2+ sets exist, e.g. Healthy / Sick) */}
       {sets.length > 1 && !previewClipId && (

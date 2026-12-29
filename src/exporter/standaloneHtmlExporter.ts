@@ -24,33 +24,33 @@ export function generateStandaloneShowcaseHtml(bundle: SerializedShowcaseBundle)
 <title>${title} — Interactive Walk Cycle Showcase</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  html, body { height: 100%; overflow: hidden; background: #0a0a0b; color: #ededef; font-family: Inter, -apple-system, BlinkMacSystemFont, sans-serif; font-size: 13px; -webkit-font-smoothing: antialiased; }
+  html, body { height: 100%; overflow: hidden; background: #f8f8f9; color: #09090b; font-family: Inter, -apple-system, BlinkMacSystemFont, sans-serif; font-size: 13px; -webkit-font-smoothing: antialiased; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
   #app { position: relative; width: 100vw; height: 100vh; display: flex; flex-direction: column; }
   .topbar {
     height: 48px; flex-shrink: 0; padding: 0 14px;
-    background: #111113; border-bottom: 1px solid rgba(255,255,255,0.08);
+    background: #ffffff; border-bottom: 1px solid rgba(0,0,0,0.08);
     display: flex; align-items: center; justify-content: space-between; gap: 12px; z-index: 10;
   }
   .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
-  .title { font-weight: 600; font-size: 13px; color: #ededef; white-space: nowrap; }
+  .title { font-weight: 600; font-size: 13px; color: #09090b; white-space: nowrap; }
   .meta { font-size: 11.5px; color: #71717a; font-family: ui-monospace, SFMono-Regular, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .controls { display: flex; align-items: center; gap: 10px; font-size: 12px; color: #a1a1aa; }
+  .controls { display: flex; align-items: center; gap: 10px; font-size: 12px; color: #52525b; }
   .controls label { display: inline-flex; align-items: center; gap: 6px; }
-  select, input[type="range"] { accent-color: #ededef; }
+  select, input[type="range"] { accent-color: #18181b; }
   select {
-    height: 28px; background: #0a0a0b; color: #ededef; border: 1px solid rgba(255,255,255,0.1);
+    height: 28px; background: #f8f8f9; color: #09090b; border: 1px solid rgba(0,0,0,0.12);
     border-radius: 7px; padding: 0 8px; font-size: 12px; outline: none;
   }
   .stage-wrap { position: relative; flex: 1; min-height: 0; }
-  canvas { width: 100%; height: 100%; display: block; image-rendering: pixelated; }
+  canvas { width: 100%; height: 100%; display: block; image-rendering: pixelated; -webkit-user-drag: none; }
   .pill-btn {
     height: 32px; padding: 0 10px; border-radius: 8px;
-    background: rgba(17, 17, 19, 0.78); color: #a1a1aa;
-    border: 1px solid rgba(255,255,255,0.14); backdrop-filter: blur(10px);
+    background: rgba(255, 255, 255, 0.86); color: #52525b;
+    border: 1px solid rgba(0,0,0,0.14); backdrop-filter: blur(10px);
     font-size: 12px; cursor: pointer; font-weight: 500;
   }
-  .pill-btn:hover { color: #ededef; border-color: rgba(255,255,255,0.28); }
-  .pill-btn.active { background: #f4f4f5; border-color: transparent; color: #09090b; }
+  .pill-btn:hover { color: #09090b; border-color: rgba(0,0,0,0.28); }
+  .pill-btn.active { background: #18181b; border-color: transparent; color: #fafafa; }
   .bottom {
     position: absolute; left: 16px; right: 16px; bottom: 16px;
     display: flex; align-items: flex-end; justify-content: space-between;
@@ -59,28 +59,28 @@ export function generateStandaloneShowcaseHtml(bundle: SerializedShowcaseBundle)
   .set-switcher {
     position: absolute; top: 14px; left: 50%; transform: translateX(-50%);
     z-index: 12; display: inline-flex; gap: 2px; padding: 3px;
-    border-radius: 999px; background: rgba(17, 17, 19, 0.84);
-    border: 1px solid rgba(255,255,255,0.14); backdrop-filter: blur(10px);
+    border-radius: 999px; background: rgba(255, 255, 255, 0.88);
+    border: 1px solid rgba(0,0,0,0.14); backdrop-filter: blur(10px);
   }
   .set-pill {
-    border: none; background: transparent; color: #a1a1aa; font-size: 12px;
+    border: none; background: transparent; color: #52525b; font-size: 12px;
     font-weight: 500; padding: 4px 12px; border-radius: 999px; cursor: pointer;
   }
-  .set-pill:hover { color: #ededef; }
-  .set-pill.active { background: #f4f4f5; color: #09090b; font-weight: 600; }
+  .set-pill:hover { color: #09090b; }
+  .set-pill.active { background: #18181b; color: #fafafa; font-weight: 600; }
   .pad { pointer-events: auto; display: flex; flex-direction: column; align-items: center; gap: 4px; user-select: none; }
   .pad-row { display: flex; gap: 4px; }
   .key {
-    width: 34px; height: 34px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.14);
-    background: rgba(17, 17, 19, 0.78); color: #a1a1aa; font-weight: 600; font-size: 11.5px;
+    width: 34px; height: 34px; border-radius: 8px; border: 1px solid rgba(0,0,0,0.14);
+    background: rgba(255, 255, 255, 0.86); color: #52525b; font-weight: 600; font-size: 11.5px;
     font-family: ui-monospace, SFMono-Regular, monospace;
     cursor: pointer; backdrop-filter: blur(10px); touch-action: none;
   }
   .key.wide { width: 72px; font-size: 10.5px; }
-  .key.active, .key:active { background: #f4f4f5; border-color: transparent; color: #09090b; transform: translateY(1px); }
+  .key.active, .key:active { background: #18181b; border-color: transparent; color: #fafafa; transform: translateY(1px); }
   .actions { pointer-events: auto; display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
   kbd {
-    background: rgba(255,255,255,0.1); color: #ededef;
+    background: rgba(0,0,0,0.08); color: #09090b;
     border-radius: 4px; padding: 1px 5px; font-size: 10.5px; margin-right: 5px;
   }
 </style>
@@ -118,6 +118,11 @@ export function generateStandaloneShowcaseHtml(bundle: SerializedShowcaseBundle)
 const BUNDLE = ${safeJson};
 (function () {
   const canvas = document.getElementById('stage');
+  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+  document.addEventListener('contextmenu', (e) => e.preventDefault());
+  window.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') e.preventDefault();
+  });
   const ctx = canvas.getContext('2d');
   const hudEl = document.getElementById('hud');
   const zoomEl = document.getElementById('zoom');
@@ -174,7 +179,7 @@ const BUNDLE = ${safeJson};
 
   const cfg = Object.assign({
     mode: 'topdown', zoom: 5, moveSpeed: 75, runMultiplier: 1.6,
-    animSpeed: 1, stage: 'grid-dark', showShadow: true, allowDiagonal: false, enableJump: true
+    animSpeed: 1, stage: 'grid-light', showShadow: true, allowDiagonal: false, enableJump: true
   }, BUNDLE.settings || {});
 
   zoomEl.value = cfg.zoom;
@@ -485,6 +490,17 @@ const BUNDLE = ${safeJson};
         ctx.drawImage(atlasImg, sx, sy, BUNDLE.frameWidth, BUNDLE.frameHeight, dxPos, dyPos, drawW, drawH);
       }
       ctx.restore();
+
+      if (cfg.stage !== 'chroma-green') {
+        const isLightBg = cfg.stage === 'grid-light' || cfg.stage === 'solid-light';
+        ctx.save();
+        ctx.font = '500 11px ui-monospace, SFMono-Regular, monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'bottom';
+        ctx.fillStyle = isLightBg ? 'rgba(9, 9, 11, 0.38)' : 'rgba(255, 255, 255, 0.38)';
+        ctx.fillText('made by pipiyopi', Math.round(w / 2), h - 18);
+        ctx.restore();
+      }
 
       if (now - lastHud > 80) {
         lastHud = now;
