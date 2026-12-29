@@ -905,15 +905,16 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
         }
       }
 
-      // Subtle creator watermark stamped onto canvas
+      // Subtle creator watermark stamped onto canvas (avoids touch D-pad on narrow phone screens)
       if (settings.stage !== 'chroma-green') {
         const isLightBg = settings.stage === 'grid-light' || settings.stage === 'solid-light';
+        const watermarkY = viewW <= 520 && settings.showHud ? viewH - 118 : viewH - 18;
         ctx.save();
         ctx.font = '500 11px "JetBrains Mono", ui-monospace, monospace';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'bottom';
         ctx.fillStyle = isLightBg ? 'rgba(9, 9, 11, 0.38)' : 'rgba(255, 255, 255, 0.38)';
-        ctx.fillText('made by pipiyopi', Math.round(viewW / 2), viewH - 18);
+        ctx.fillText('made by pipiyopi', Math.round(viewW / 2), watermarkY);
         ctx.restore();
       }
 
@@ -1073,15 +1074,24 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
       {/* On-screen WASD / D-Pad + Action pills */}
       {settings.showHud && (
         <div className="stage-controls-overlay">
-          <div className="wasd-pad" aria-label="Interactive WASD controls">
+          <div
+            className="wasd-pad"
+            aria-label="Interactive WASD controls"
+            onContextMenu={(e) => e.preventDefault()}
+          >
             <div className="wasd-row">
               {settings.mode === 'topdown' ? (
                 <button
                   type="button"
                   className={`key-cap ${isKeyVisualActive('w') ? 'active' : ''}`}
-                  onPointerDown={() => pressVirtual('w')}
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    pressVirtual('w');
+                  }}
                   onPointerUp={() => releaseVirtual('w')}
+                  onPointerCancel={() => releaseVirtual('w')}
                   onPointerLeave={() => releaseVirtual('w')}
+                  onContextMenu={(e) => e.preventDefault()}
                 >
                   W
                 </button>
@@ -1090,9 +1100,14 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
                   <button
                     type="button"
                     className={`key-cap wide ${isKeyVisualActive(' ') || isKeyVisualActive('w') ? 'active' : ''}`}
-                    onPointerDown={() => pressVirtual(' ')}
+                    onPointerDown={(e) => {
+                      e.preventDefault();
+                      pressVirtual(' ');
+                    }}
                     onPointerUp={() => releaseVirtual(' ')}
+                    onPointerCancel={() => releaseVirtual(' ')}
                     onPointerLeave={() => releaseVirtual(' ')}
+                    onContextMenu={(e) => e.preventDefault()}
                   >
                     JUMP
                   </button>
@@ -1103,9 +1118,14 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
               <button
                 type="button"
                 className={`key-cap ${isKeyVisualActive('a') ? 'active' : ''}`}
-                onPointerDown={() => pressVirtual('a')}
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  pressVirtual('a');
+                }}
                 onPointerUp={() => releaseVirtual('a')}
+                onPointerCancel={() => releaseVirtual('a')}
                 onPointerLeave={() => releaseVirtual('a')}
+                onContextMenu={(e) => e.preventDefault()}
               >
                 A
               </button>
@@ -1113,9 +1133,14 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
                 <button
                   type="button"
                   className={`key-cap ${isKeyVisualActive('s') ? 'active' : ''}`}
-                  onPointerDown={() => pressVirtual('s')}
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    pressVirtual('s');
+                  }}
                   onPointerUp={() => releaseVirtual('s')}
+                  onPointerCancel={() => releaseVirtual('s')}
                   onPointerLeave={() => releaseVirtual('s')}
+                  onContextMenu={(e) => e.preventDefault()}
                 >
                   S
                 </button>
@@ -1123,22 +1148,32 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
               <button
                 type="button"
                 className={`key-cap ${isKeyVisualActive('d') ? 'active' : ''}`}
-                onPointerDown={() => pressVirtual('d')}
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  pressVirtual('d');
+                }}
                 onPointerUp={() => releaseVirtual('d')}
+                onPointerCancel={() => releaseVirtual('d')}
                 onPointerLeave={() => releaseVirtual('d')}
+                onContextMenu={(e) => e.preventDefault()}
               >
                 D
               </button>
             </div>
           </div>
 
-          <div className="action-triggers">
+          <div className="action-triggers" onContextMenu={(e) => e.preventDefault()}>
             <button
               type="button"
               className={`action-pill ${pressedDisplay.includes('shift') ? 'active' : ''}`}
-              onPointerDown={() => pressVirtual('shift')}
+              onPointerDown={(e) => {
+                e.preventDefault();
+                pressVirtual('shift');
+              }}
               onPointerUp={() => releaseVirtual('shift')}
+              onPointerCancel={() => releaseVirtual('shift')}
               onPointerLeave={() => releaseVirtual('shift')}
+              onContextMenu={(e) => e.preventDefault()}
             >
               <kbd>Shift</kbd> Sprint
             </button>
@@ -1148,6 +1183,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
                 type="button"
                 className={`action-pill ${pressedDisplay.includes(act.key.toLowerCase()) ? 'active' : ''}`}
                 onClick={() => triggerAction(act)}
+                onContextMenu={(e) => e.preventDefault()}
               >
                 <kbd>{act.key.toUpperCase()}</kbd> {act.label}
               </button>

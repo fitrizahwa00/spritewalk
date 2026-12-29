@@ -20,12 +20,13 @@ export function generateStandaloneShowcaseHtml(bundle: SerializedShowcaseBundle)
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
 <title>${title} — Interactive Walk Cycle Showcase</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  html, body { height: 100%; overflow: hidden; background: #f8f8f9; color: #09090b; font-family: Inter, -apple-system, BlinkMacSystemFont, sans-serif; font-size: 13px; -webkit-font-smoothing: antialiased; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
-  #app { position: relative; width: 100vw; height: 100vh; display: flex; flex-direction: column; }
+  html, body { height: 100%; overflow: hidden; overscroll-behavior: none; background: #f8f8f9; color: #09090b; font-family: Inter, -apple-system, BlinkMacSystemFont, sans-serif; font-size: 13px; -webkit-font-smoothing: antialiased; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+  #app { position: relative; width: 100vw; height: 100vh; height: 100dvh; display: flex; flex-direction: column; }
   .topbar {
     height: 48px; flex-shrink: 0; padding: 0 14px;
     background: #ffffff; border-bottom: 1px solid rgba(0,0,0,0.08);
@@ -52,7 +53,7 @@ export function generateStandaloneShowcaseHtml(bundle: SerializedShowcaseBundle)
   .pill-btn:hover { color: #09090b; border-color: rgba(0,0,0,0.28); }
   .pill-btn.active { background: #18181b; border-color: transparent; color: #fafafa; }
   .bottom {
-    position: absolute; left: 16px; right: 16px; bottom: 16px;
+    position: absolute; left: max(16px, env(safe-area-inset-left)); right: max(16px, env(safe-area-inset-right)); bottom: max(16px, env(safe-area-inset-bottom));
     display: flex; align-items: flex-end; justify-content: space-between;
     pointer-events: none; z-index: 10;
   }
@@ -86,6 +87,23 @@ export function generateStandaloneShowcaseHtml(bundle: SerializedShowcaseBundle)
   kbd {
     background: rgba(0,0,0,0.08); color: #09090b;
     border-radius: 4px; padding: 1px 5px; font-size: 10.5px; margin-right: 5px;
+  }
+  @media (pointer: coarse), (max-width: 640px) {
+    .key { width: 46px; height: 46px; font-size: 13px; border-radius: 10px; }
+    .key.wide { width: 92px; height: 42px; }
+    .pad, .pad-row { gap: 6px; }
+    .pill-btn { height: 40px; padding: 0 12px; font-size: 12.5px; }
+    .set-pill { padding: 6px 13px; font-size: 12.5px; }
+  }
+  @media (max-width: 640px) {
+    .topbar { padding: 0 10px; gap: 8px; }
+    .meta { display: none; }
+    .controls { gap: 6px; }
+    .controls label { font-size: 11px; gap: 4px; }
+    .controls input[type="range"] { width: 56px; }
+    .set-switcher { flex-wrap: nowrap; justify-content: flex-start; overflow-x: auto; max-width: 100%; scrollbar-width: none; }
+    .set-switcher::-webkit-scrollbar { display: none; }
+    kbd { display: none; }
   }
 </style>
 </head>

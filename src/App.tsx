@@ -72,6 +72,16 @@ import {
   setLastOpenedProjectId,
 } from './storage/projectLibrary';
 
+function fitInitialClientZoom(frameWidth: number, frameHeight: number, requestedZoom?: number): number | undefined {
+  if (typeof window === 'undefined' || requestedZoom === undefined) return requestedZoom;
+  const maxDim = Math.max(frameWidth, frameHeight, 1);
+  const avail = Math.min(window.innerWidth * 0.72, (window.innerHeight - 200) * 0.68);
+  if (avail > 0 && maxDim * requestedZoom > avail) {
+    return Math.max(1, Math.min(requestedZoom, Math.floor(avail / maxDim)));
+  }
+  return requestedZoom;
+}
+
 function recommendZoom(width: number, height: number): number {
   const maxDim = Math.max(width, height);
   if (maxDim <= 24) return 6;
@@ -716,6 +726,12 @@ export const App: React.FC = () => {
           setSettings((prev) => ({
             ...prev,
             ...hydrated.settings,
+            zoom:
+              fitInitialClientZoom(
+                hydrated.asset.frameWidth,
+                hydrated.asset.frameHeight,
+                hydrated.settings.zoom ?? prev.zoom
+              ) ?? prev.zoom,
             clientMode: true,
           }));
           return;
@@ -737,6 +753,12 @@ export const App: React.FC = () => {
           setSettings((prev) => ({
             ...prev,
             ...hydrated.settings,
+            zoom:
+              fitInitialClientZoom(
+                hydrated.asset.frameWidth,
+                hydrated.asset.frameHeight,
+                hydrated.settings.zoom ?? prev.zoom
+              ) ?? prev.zoom,
             clientMode: true,
           }));
           return;
@@ -1566,7 +1588,7 @@ export const App: React.FC = () => {
       }}
     >
       {/* Docked 48px Top Header */}
-      <header className="app-header">
+      <header className={`app-header ${settings.clientMode ? 'client-header' : ''}`}>
         <div className="header-left">
           <div className="logo-mark" aria-hidden="true">
             <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor">
@@ -1654,6 +1676,23 @@ export const App: React.FC = () => {
         <div className="header-right">
           {settings.clientMode ? (
             <>
+              <div className="zoom-stepper mobile-client-zoom">
+                <button
+                  type="button"
+                  onClick={() => updateSettings({ zoom: Math.max(1, settings.zoom - 1) })}
+                  aria-label="Zoom out"
+                >
+                  <Minus size={13} />
+                </button>
+                <span>{settings.zoom}×</span>
+                <button
+                  type="button"
+                  onClick={() => updateSettings({ zoom: Math.min(10, settings.zoom + 1) })}
+                  aria-label="Zoom in"
+                >
+                  <Plus size={13} />
+                </button>
+              </div>
               <select
                 className="header-select"
                 value={settings.stage}
