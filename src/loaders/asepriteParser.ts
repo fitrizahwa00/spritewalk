@@ -1,6 +1,12 @@
 import pako from 'pako';
 import type { AnimationClip, CharacterAsset, LoopDirection, SpriteFrame } from '../types';
 
+let aseClipSeq = 0;
+function nextAseClipId(slug: string): string {
+  aseClipSeq += 1;
+  return `ase-${Date.now()}-${aseClipSeq}-${Math.random().toString(36).slice(2, 6)}-${slug}`;
+}
+
 interface AseLayer {
   index: number;
   flags: number;
@@ -220,6 +226,7 @@ export function parseAsepriteBuffer(buffer: ArrayBuffer, fileName: string): Char
       const chunkType = view.getUint16(chunkOffset + 4, true);
       const dataStart = chunkOffset + 6;
       const chunkEnd = chunkOffset + chunkSize;
+      if (chunkSize < 6 || chunkEnd > frameEnd) break;
 
       if ((chunkType === 0x0004 || chunkType === 0x0011) && !hasNewPalette) {
         // Old palette chunk (0x0004 = 0..63 RGB, 0x0011 = 0..255 RGB)
@@ -333,8 +340,10 @@ export function parseAsepriteBuffer(buffer: ArrayBuffer, fileName: string): Char
         let tOff = dataStart + 10;
         for (let t = 0; t < numTags; t++) {
           if (tOff + 17 > chunkEnd) break;
-          const from = view.getUint16(tOff, true);
-          const to = view.getUint16(tOff + 2, true);
+          const rawFrom = view.getUint16(tOff, true);
+          const rawTo = view.getUint16(tOff + 2, true);
+          const from = Math.min(rawFrom, rawTo);
+          const to = Math.max(rawFrom, rawTo);
           const loopByte = view.getUint8(tOff + 4);
           const nameRes = readAseString(view, tOff + 17);
           tOff = nameRes.nextOffset;
@@ -452,11 +461,11 @@ export function parseAsepriteBuffer(buffer: ArrayBuffer, fileName: string): Char
   // Build animation clips from tags (or one clip named after the file)
   const clips: AnimationClip[] = [];
   if (tags.length > 0) {
-    tags.forEach((tag, idx) => {
+    tags.forEach((tag) => {
       const framesSlice = renderedFrames.slice(tag.from, tag.to + 1);
       if (framesSlice.length > 0) {
         clips.push({
-          id: `ase-${Date.now()}-${idx}-${tag.name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
+          id: nextAseClipId(tag.name.toLowerCase().replace(/[^a-z0-9]+/g, '_')),
           name: tag.name,
           frames: framesSlice,
           loopDirection: tag.loopDirection,
@@ -467,7 +476,7 @@ export function parseAsepriteBuffer(buffer: ArrayBuffer, fileName: string): Char
 
   if (clips.length === 0) {
     clips.push({
-      id: `ase-${Date.now()}-${cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
+      id: nextAseClipId(cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '_') || 'all'),
       name: cleanName || 'All Frames',
       frames: renderedFrames,
       loopDirection: 'forward',

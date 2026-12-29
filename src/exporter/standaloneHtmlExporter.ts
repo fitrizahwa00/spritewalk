@@ -56,10 +56,14 @@ export function generateStandaloneShowcaseHtml(bundle: SerializedShowcaseBundle)
     display: flex; align-items: flex-end; justify-content: space-between;
     pointer-events: none; z-index: 10;
   }
-  .set-switcher {
+  .switchers-stack {
     position: absolute; top: 14px; left: 50%; transform: translateX(-50%);
-    z-index: 12; display: inline-flex; gap: 2px; padding: 3px;
-    border-radius: 999px; background: rgba(255, 255, 255, 0.88);
+    z-index: 12; display: flex; flex-direction: column; align-items: center; gap: 6px;
+    max-width: calc(100% - 32px); pointer-events: none;
+  }
+  .set-switcher {
+    pointer-events: auto; display: inline-flex; flex-wrap: wrap; justify-content: center;
+    gap: 2px; padding: 3px; border-radius: 999px; background: rgba(255, 255, 255, 0.88);
     border: 1px solid rgba(0,0,0,0.14); backdrop-filter: blur(10px);
   }
   .set-pill {
@@ -107,7 +111,10 @@ export function generateStandaloneShowcaseHtml(bundle: SerializedShowcaseBundle)
   </div>
   <div class="stage-wrap">
     <canvas id="stage"></canvas>
-    <div id="set-switcher" class="set-switcher" style="display:none"></div>
+    <div class="switchers-stack">
+      <div id="char-switcher" class="set-switcher" style="display:none"></div>
+      <div id="set-switcher" class="set-switcher" style="display:none"></div>
+    </div>
     <div class="bottom">
       <div class="pad" id="pad"></div>
       <div class="actions" id="actions"></div>
@@ -130,12 +137,46 @@ const BUNDLE = ${safeJson};
   const bgEl = document.getElementById('bg');
   const padEl = document.getElementById('pad');
   const actionsEl = document.getElementById('actions');
+  const charSwitcherEl = document.getElementById('char-switcher');
   const setSwitcherEl = document.getElementById('set-switcher');
 
-  const allSets = (BUNDLE.sets && BUNDLE.sets.length > 0)
-    ? BUNDLE.sets
-    : [{ id: 'default', name: 'Default', mapping: BUNDLE.mapping }];
-  let currentSet = allSets.find((s) => s.id === BUNDLE.activeSetId) || allSets[0];
+  const rawChars = (BUNDLE.characters && BUNDLE.characters.length > 0)
+    ? BUNDLE.characters
+    : [{
+        id: 'default',
+        name: BUNDLE.name || 'Character',
+        frameWidth: BUNDLE.frameWidth,
+        frameHeight: BUNDLE.frameHeight,
+        atlasDataUrl: BUNDLE.atlasDataUrl,
+        columns: BUNDLE.columns,
+        clips: BUNDLE.clips,
+        mapping: BUNDLE.mapping,
+        sets: BUNDLE.sets,
+        activeSetId: BUNDLE.activeSetId
+      }];
+
+  const allChars = rawChars.map((ch) => {
+    const chSets = (ch.sets && ch.sets.length > 0)
+      ? ch.sets
+      : [{ id: 'default', name: 'Default', mapping: ch.mapping }];
+    const img = new Image();
+    img.src = ch.atlasDataUrl || BUNDLE.atlasDataUrl;
+    return {
+      id: ch.id,
+      name: ch.name,
+      frameWidth: ch.frameWidth,
+      frameHeight: ch.frameHeight,
+      columns: ch.columns,
+      clips: ch.clips,
+      clipMap: new Map(ch.clips.map((c) => [c.id, c])),
+      sets: chSets,
+      activeSetId: (ch.activeSetId && chSets.some((s) => s.id === ch.activeSetId)) ? ch.activeSetId : chSets[0].id,
+      atlasImg: img
+    };
+  });
+
+  let currentChar = allChars.find((c) => c.id === BUNDLE.activeCharacterId) || allChars[0];
+  let currentSet = currentChar.sets.find((s) => s.id === currentChar.activeSetId) || currentChar.sets[0];
 
   function renderActionButtons() {
     actionsEl.innerHTML = '';
@@ -158,18 +199,44 @@ const BUNDLE = ${safeJson};
     });
   }
 
+  function renderCharSwitcher() {
+    if (allChars.length <= 1) { charSwitcherEl.style.display = 'none'; return; }
+    charSwitcherEl.style.display = 'inline-flex';
+    charSwitcherEl.innerHTML = '';
+    allChars.forEach((ch) => {
+      const b = document.createElement('button');
+      b.className = 'set-pill' + (ch.id === currentChar.id ? ' active' : '');
+      b.textContent = ch.name;
+      b.onclick = () => {
+        b.blur();
+        currentChar = ch;
+        currentSet = currentChar.sets.find((s) => s.id === currentChar.activeSetId) || currentChar.sets[0];
+        state.oneshot = null; state.hold = null; state.clipId = null; state.seqIdx = 0; state.timer = 0;
+        renderCharSwitcher();
+        renderSetSwitcher();
+        renderActionButtons();
+      };
+      charSwitcherEl.appendChild(b);
+    });
+  }
+
   function renderSetSwitcher() {
-    if (allSets.length <= 1) { setSwitcherEl.style.display = 'none'; return; }
+    if (currentChar.sets.length <= 1) { setSwitcherEl.style.display = 'none'; return; }
     setSwitcherEl.style.display = 'inline-flex';
     setSwitcherEl.innerHTML = '';
-    allSets.forEach((s) => {
+    currentChar.sets.forEach((s) => {
       const b = document.createElement('button');
       b.className = 'set-pill' + (s.id === currentSet.id ? ' active' : '');
       b.textContent = s.name;
       b.onclick = () => {
+        b.blur();
+        currentChar.activeSetId = s.id;
         currentSet = s;
         state.oneshot = null;
         state.hold = null;
+        state.clipId = null;
+        state.seqIdx = 0;
+        state.timer = 0;
         renderSetSwitcher();
         renderActionButtons();
       };
@@ -178,7 +245,7 @@ const BUNDLE = ${safeJson};
   }
 
   const cfg = Object.assign({
-    mode: 'topdown', zoom: 5, moveSpeed: 75, runMultiplier: 1.6,
+    mode: 'topdown', zoom: 5, moveSpeed: 40, runMultiplier: 1.6,
     animSpeed: 1, stage: 'grid-light', showShadow: true, allowDiagonal: false, enableJump: true
   }, BUNDLE.settings || {});
 
@@ -227,6 +294,7 @@ const BUNDLE = ${safeJson};
     r2.appendChild(bindKeyBtn('D', 'd'));
   }
   padEl.appendChild(r1); padEl.appendChild(r2);
+  renderCharSwitcher();
   renderSetSwitcher();
   renderActionButtons();
 
@@ -251,9 +319,16 @@ const BUNDLE = ${safeJson};
   });
   window.addEventListener('blur', () => { keys.clear(); vkeys.clear(); state.hold = null; });
 
-  const atlasImg = new Image();
-  atlasImg.src = BUNDLE.atlasDataUrl;
-  atlasImg.onload = () => start();
+  Promise.all(
+    allChars.map((ch) =>
+      ch.atlasImg.complete
+        ? Promise.resolve()
+        : new Promise((resolve) => {
+            ch.atlasImg.onload = resolve;
+            ch.atlasImg.onerror = resolve;
+          })
+    )
+  ).then(() => start());
 
   function buildSeq(n, dir) {
     if (n <= 1) return [0];
@@ -265,8 +340,7 @@ const BUNDLE = ${safeJson};
   }
 
   function start() {
-    const clips = new Map(BUNDLE.clips.map((c) => [c.id, c]));
-    const get = (id) => (id ? clips.get(id) || null : null);
+    const get = (id) => (id ? currentChar.clipMap.get(id) || null : null);
     const down = (...arr) => arr.some((k) => keys.has(k) || vkeys.has(k));
 
     function resize() {
@@ -315,7 +389,7 @@ const BUNDLE = ${safeJson};
         if (get(m[islot])) return { clip: get(m[islot]), flip: sFlip(islot), label: 'Idle', maxFrames: sLim(islot), overrideDur: gDur.idle };
         const oislot = f === 'left' ? 'idleRight' : 'idleLeft';
         if (get(m[oislot]) && m.autoFlipHorizontal) return { clip: get(m[oislot]), flip: !sFlip(oislot), label: 'Idle', maxFrames: sLim(oislot), overrideDur: gDur.idle };
-        return { clip: get(m.idle) || BUNDLE.clips[0], flip: fl !== sFlip('idle'), label: 'Idle', maxFrames: sLim('idle'), overrideDur: gDur.idle };
+        return { clip: get(m.idle) || get(m.walk) || currentChar.clips[0], flip: fl !== sFlip('idle'), label: 'Idle', maxFrames: sLim('idle'), overrideDur: gDur.idle };
       }
 
       const f = state.facing;
@@ -331,16 +405,16 @@ const BUNDLE = ${safeJson};
         if (get(m[ws])) return { clip: get(m[ws]), flip: sFlip(ws), label: running ? 'Run' : 'Walk', maxFrames: sLim(ws), overrideDur: gDur.walk };
         if (f === 'left' && m.autoFlipHorizontal && get(m.walkRight)) return { clip: get(m.walkRight), flip: !sFlip('walkRight'), label: running ? 'Run' : 'Walk', maxFrames: sLim('walkRight'), overrideDur: gDur.walk };
         if (f === 'right' && m.autoFlipHorizontal && get(m.walkLeft)) return { clip: get(m.walkLeft), flip: !sFlip('walkLeft'), label: running ? 'Run' : 'Walk', maxFrames: sLim('walkLeft'), overrideDur: gDur.walk };
-        const gw = get(m.walk) || get(m.walkDown) || get(m.walkRight);
-        const gws = get(m.walk) ? 'walk' : get(m.walkDown) ? 'walkDown' : 'walkRight';
+        const gw = get(m.walk) || get(m.walkDown) || get(m.walkRight) || get(m.walkLeft) || get(m.walkUp);
+        const gws = get(m.walk) ? 'walk' : get(m.walkDown) ? 'walkDown' : get(m.walkRight) ? 'walkRight' : get(m.walkLeft) ? 'walkLeft' : 'walkUp';
         if (gw) return { clip: gw, flip: defFlip(f) !== sFlip(gws), label: running ? 'Run' : 'Walk', maxFrames: sLim(gws), overrideDur: gDur.walk };
       }
       const islot = f === 'down' ? 'idleDown' : f === 'up' ? 'idleUp' : f === 'left' ? 'idleLeft' : 'idleRight';
       if (get(m[islot])) return { clip: get(m[islot]), flip: sFlip(islot), label: 'Idle', maxFrames: sLim(islot), overrideDur: gDur.idle };
       if (f === 'left' && m.autoFlipHorizontal && get(m.idleRight)) return { clip: get(m.idleRight), flip: !sFlip('idleRight'), label: 'Idle', maxFrames: sLim('idleRight'), overrideDur: gDur.idle };
       if (f === 'right' && m.autoFlipHorizontal && get(m.idleLeft)) return { clip: get(m.idleLeft), flip: !sFlip('idleLeft'), label: 'Idle', maxFrames: sLim('idleLeft'), overrideDur: gDur.idle };
-      const gis = get(m.idle) ? 'idle' : get(m.idleDown) ? 'idleDown' : 'idleRight';
-      return { clip: get(m.idle) || get(m.idleDown) || BUNDLE.clips[0], flip: defFlip(f) !== sFlip(gis), label: 'Idle', maxFrames: sLim(gis), overrideDur: gDur.idle };
+      const gis = get(m.idle) ? 'idle' : get(m.idleDown) ? 'idleDown' : get(m.idleRight) ? 'idleRight' : get(m.idleLeft) ? 'idleLeft' : 'idleUp';
+      return { clip: get(m[gis]) || get(m.walkDown) || currentChar.clips[0], flip: defFlip(f) !== sFlip(gis), label: 'Idle', maxFrames: sLim(gis), overrideDur: gDur.idle };
     }
 
     function drawBg(w, h, groundY) {
@@ -437,11 +511,11 @@ const BUNDLE = ${safeJson};
       }
 
       let clip, flip = false, label = 'Idle', oneshot = false, maxF, overrideDur;
-      if (state.oneshot && clips.has(state.oneshot.clipId)) {
-        clip = clips.get(state.oneshot.clipId);
+      if (state.oneshot && currentChar.clipMap.has(state.oneshot.clipId)) {
+        clip = currentChar.clipMap.get(state.oneshot.clipId);
         label = state.oneshot.label; maxF = state.oneshot.maxFrames; oneshot = true;
-      } else if (state.hold && clips.has(state.hold.clipId)) {
-        clip = clips.get(state.hold.clipId);
+      } else if (state.hold && currentChar.clipMap.has(state.hold.clipId)) {
+        clip = currentChar.clipMap.get(state.hold.clipId);
         label = state.hold.label; maxF = state.hold.maxFrames;
       } else {
         const res = resolveClip(moving, shift, state.jumpY < 0, state.vy);
@@ -450,7 +524,8 @@ const BUNDLE = ${safeJson};
 
       const usableLen = maxF ? Math.min(clip.frames.length, Math.max(1, maxF)) : clip.frames.length;
       const seq = buildSeq(usableLen, clip.loopDirection);
-      if (state.clipId !== clip.id) { state.clipId = clip.id; state.seqIdx = 0; state.timer = 0; }
+      const compositeClipKey = currentChar.id + ':' + clip.id;
+      if (state.clipId !== compositeClipKey) { state.clipId = compositeClipKey; state.seqIdx = 0; state.timer = 0; }
       if (state.seqIdx >= seq.length) state.seqIdx = 0;
       const fMeta = clip.frames[seq[Math.min(state.seqIdx, seq.length - 1)]];
       const effDur = Math.max(16, overrideDur !== undefined ? overrideDur : fMeta.duration);
@@ -465,12 +540,12 @@ const BUNDLE = ${safeJson};
       }
 
       drawBg(w, h, groundY);
-      const drawW = Math.round(BUNDLE.frameWidth * cfg.zoom);
-      const drawH = Math.round(BUNDLE.frameHeight * cfg.zoom);
+      const drawW = Math.round(currentChar.frameWidth * cfg.zoom);
+      const drawH = Math.round(currentChar.frameHeight * cfg.zoom);
       const ax = Math.round(w / 2);
       const ay = cfg.mode === 'sidescroller' ? groundY + Math.round(state.jumpY * cfg.zoom) : Math.round(h / 2 + drawH / 2);
-      const sx = (fMeta.index % BUNDLE.columns) * BUNDLE.frameWidth;
-      const sy = Math.floor(fMeta.index / BUNDLE.columns) * BUNDLE.frameHeight;
+      const sx = (fMeta.index % currentChar.columns) * currentChar.frameWidth;
+      const sy = Math.floor(fMeta.index / currentChar.columns) * currentChar.frameHeight;
 
       if (cfg.showShadow) {
         ctx.fillStyle = 'rgba(0,0,0,0.34)';
@@ -485,9 +560,9 @@ const BUNDLE = ${safeJson};
       const dyPos = Math.round(ay - drawH);
       if (flip) {
         ctx.translate(dxPos + drawW, dyPos); ctx.scale(-1, 1);
-        ctx.drawImage(atlasImg, sx, sy, BUNDLE.frameWidth, BUNDLE.frameHeight, 0, 0, drawW, drawH);
+        ctx.drawImage(currentChar.atlasImg, sx, sy, currentChar.frameWidth, currentChar.frameHeight, 0, 0, drawW, drawH);
       } else {
-        ctx.drawImage(atlasImg, sx, sy, BUNDLE.frameWidth, BUNDLE.frameHeight, dxPos, dyPos, drawW, drawH);
+        ctx.drawImage(currentChar.atlasImg, sx, sy, currentChar.frameWidth, currentChar.frameHeight, dxPos, dyPos, drawW, drawH);
       }
       ctx.restore();
 
@@ -504,7 +579,8 @@ const BUNDLE = ${safeJson};
 
       if (now - lastHud > 80) {
         lastHud = now;
-        hudEl.textContent = label + ' · ' + clip.name + ' (' + (seq[Math.min(state.seqIdx, seq.length - 1)] + 1) + '/' + usableLen + ') · WASD to move';
+        const prefix = (allChars.length > 1 ? currentChar.name + ' · ' : '') + (currentChar.sets.length > 1 ? currentSet.name + ' · ' : '');
+        hudEl.textContent = prefix + label + ' · ' + clip.name + ' (' + (seq[Math.min(state.seqIdx, seq.length - 1)] + 1) + '/' + usableLen + ') · WASD to move';
       }
       requestAnimationFrame(loop);
     }

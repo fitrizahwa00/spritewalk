@@ -93,7 +93,7 @@ export async function loadPngSequenceFiles(
     });
 
     return {
-      id: `png-${idx}-${group.name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
+      id: `png-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}-${group.name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
       name: group.name,
       frames,
       loopDirection: 'forward',
@@ -152,7 +152,7 @@ export async function createClipFromPngSequence(
   });
 
   return {
-    id: `clip-${Date.now()}-${clipName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
+    id: `clip-${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${clipName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
     name: clipName.trim() || 'New Clip',
     frames,
     loopDirection: 'forward',

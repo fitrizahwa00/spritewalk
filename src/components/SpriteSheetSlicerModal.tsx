@@ -4,8 +4,10 @@ import type { AnimationClip, CharacterAsset, SpriteFrame } from '../types';
 
 interface SpriteSheetSlicerModalProps {
   file: File;
+  hasExistingCharacter?: boolean;
+  defaultAddCharacter?: boolean;
   onClose: () => void;
-  onApply: (asset: CharacterAsset, append: boolean) => void;
+  onApply: (asset: CharacterAsset, action: 'replace' | 'append' | 'add-character') => void;
 }
 
 function isCanvasEmpty(canvas: HTMLCanvasElement): boolean {
@@ -22,6 +24,8 @@ const DEFAULT_ROW_NAMES = ['walk_down', 'walk_left', 'walk_right', 'walk_up', 'i
 
 export const SpriteSheetSlicerModal: React.FC<SpriteSheetSlicerModalProps> = ({
   file,
+  hasExistingCharacter = false,
+  defaultAddCharacter = false,
   onClose,
   onApply,
 }) => {
@@ -118,7 +122,7 @@ export const SpriteSheetSlicerModal: React.FC<SpriteSheetSlicerModalProps> = ({
     ctx.stroke();
   }, [img, cols, rows, frameW, frameH]);
 
-  const handleConfirm = (append: boolean) => {
+  const handleConfirm = (action: 'replace' | 'append' | 'add-character') => {
     if (!img) return;
     const duration = Math.max(0, Math.min(10000, Math.round(Number(durationText) || 120)));
 
@@ -137,6 +141,8 @@ export const SpriteSheetSlicerModal: React.FC<SpriteSheetSlicerModalProps> = ({
 
     const clips: AnimationClip[] = [];
 
+    const batchId = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
     if (splitMode === 'single') {
       const frames: SpriteFrame[] = [];
       for (let r = 0; r < rows; r++) {
@@ -147,7 +153,7 @@ export const SpriteSheetSlicerModal: React.FC<SpriteSheetSlicerModalProps> = ({
       }
       if (frames.length > 0) {
         clips.push({
-          id: `slice-${Date.now()}-${cleanBaseName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
+          id: `slice-${batchId}-${cleanBaseName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
           name: rowNames[0]?.trim() || cleanBaseName,
           frames,
           loopDirection: 'forward',
@@ -163,7 +169,7 @@ export const SpriteSheetSlicerModal: React.FC<SpriteSheetSlicerModalProps> = ({
         if (frames.length > 0) {
           const name = rowNames[r]?.trim() || `row_${r + 1}`;
           clips.push({
-            id: `slice-${Date.now()}-${r}-${name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
+            id: `slice-${batchId}-${r}-${name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
             name,
             frames,
             loopDirection: 'forward',
@@ -182,7 +188,7 @@ export const SpriteSheetSlicerModal: React.FC<SpriteSheetSlicerModalProps> = ({
         frameHeight: frameH,
         clips,
       },
-      append
+      action
     );
     onClose();
   };
@@ -290,11 +296,30 @@ export const SpriteSheetSlicerModal: React.FC<SpriteSheetSlicerModalProps> = ({
           </div>
 
           <div className="share-card-actions" style={{ justifyContent: 'flex-end' }}>
-            <button type="button" className="btn-secondary" onClick={() => handleConfirm(true)}>
-              Append to Current
-            </button>
-            <button type="button" className="btn-primary" onClick={() => handleConfirm(false)}>
-              Load as Character
+            {hasExistingCharacter && (
+              <button
+                type="button"
+                className="btn-ghost"
+                onClick={() => handleConfirm('append')}
+              >
+                Append Clips
+              </button>
+            )}
+            {hasExistingCharacter && (
+              <button
+                type="button"
+                className={defaultAddCharacter ? 'btn-primary' : 'btn-secondary'}
+                onClick={() => handleConfirm('add-character')}
+              >
+                Add as New Character
+              </button>
+            )}
+            <button
+              type="button"
+              className={hasExistingCharacter && defaultAddCharacter ? 'btn-secondary' : 'btn-primary'}
+              onClick={() => handleConfirm('replace')}
+            >
+              {hasExistingCharacter ? 'Replace Active' : 'Load as Character'}
             </button>
           </div>
         </div>

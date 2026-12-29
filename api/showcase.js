@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { list, put } from '@vercel/blob';
+import { del, list, put } from '@vercel/blob';
 import { metric } from '@vercel/functions';
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{4,32}$/;
@@ -7,6 +7,14 @@ const MAX_PAYLOAD_BYTES = 4 * 1024 * 1024; // 4 MB safety limit (below 4.5 MB fu
 
 function makeShortId() {
   return crypto.randomBytes(6).toString('base64url').replace(/[-_]/g, 'x').slice(0, 8);
+}
+
+function makeDeleteToken() {
+  return crypto.randomBytes(18).toString('base64url');
+}
+
+function hashToken(token) {
+  return crypto.createHash('sha256').update(token).digest('hex');
 }
 
 export async function POST(request) {
@@ -41,9 +49,16 @@ export async function POST(request) {
     }
 
     const id = makeShortId();
+    const deleteToken = makeDeleteToken();
+    const deleteTokenHash = hashToken(deleteToken);
     const pathname = `showcases/${id}.json`;
 
-    const blob = await put(pathname, rawBody, {
+    const storedPayload = JSON.stringify({
+      ...parsed,
+      _deleteTokenHash: deleteTokenHash,
+    });
+
+    const blob = await put(pathname, storedPayload, {
       access: 'public',
       addRandomSuffix: false,
       contentType: 'application/json',
@@ -54,6 +69,7 @@ export async function POST(request) {
     return Response.json(
       {
         id,
+        deleteToken,
         blobUrl: blob.url,
       },
       { status: 201 }
@@ -96,9 +112,13 @@ export async function GET(request) {
       return Response.json({ error: 'Failed to read showcase data.' }, { status: 502 });
     }
 
-    const jsonText = await blobRes.text();
+    const data = await blobRes.json();
+    if (data && typeof data === 'object' && '_deleteTokenHash' in data) {
+      delete data._deleteTokenHash;
+    }
+
     metric('showcase.fetched', 1, { outcome: 'success' });
-    return new Response(jsonText, {
+    return new Response(JSON.stringify(data), {
       status: 200,
       headers: {
         'Content-Type': 'application/json; charset=utf-8',
@@ -114,5 +134,59 @@ export async function GET(request) {
     );
   } finally {
     metric('showcase.fetch_duration_ms', performance.now() - startedAt);
+  }
+}
+
+export async function DELETE(request) {
+  const startedAt = performance.now();
+  try {
+    const url = new URL(request.url);
+    const id = url.searchParams.get('id')?.trim() ?? '';
+    const token =
+      request.headers.get('x-delete-token')?.trim() ??
+      url.searchParams.get('token')?.trim() ??
+      '';
+
+    if (!ID_PATTERN.test(id) || !token) {
+      metric('showcase.deleted', 1, { outcome: 'invalid_request' });
+      return Response.json({ error: 'Missing showcase ID or delete token.' }, { status: 400 });
+    }
+
+    const pathname = `showcases/${id}.json`;
+    const { blobs } = await list({ prefix: pathname, limit: 5 });
+    const match = blobs.find((b) => b.pathname === pathname);
+
+    if (!match) {
+      metric('showcase.deleted', 1, { outcome: 'not_found' });
+      return Response.json({ ok: true, alreadyDeleted: true }, { status: 200 });
+    }
+
+    const blobRes = await fetch(match.url);
+    if (!blobRes.ok) {
+      metric('showcase.deleted', 1, { outcome: 'blob_error' });
+      return Response.json({ error: 'Failed to verify showcase ownership.' }, { status: 502 });
+    }
+
+    const data = await blobRes.json();
+    const expectedHash = typeof data?._deleteTokenHash === 'string' ? data._deleteTokenHash : '';
+    const providedHash = hashToken(token);
+
+    if (!expectedHash || expectedHash !== providedHash) {
+      metric('showcase.deleted', 1, { outcome: 'unauthorized' });
+      return Response.json({ error: 'Unauthorized delete token.' }, { status: 403 });
+    }
+
+    await del(match.url);
+    metric('showcase.deleted', 1, { outcome: 'success' });
+    return Response.json({ ok: true, deletedId: id }, { status: 200 });
+  } catch (err) {
+    console.error('[api/showcase DELETE] failed:', err);
+    metric('showcase.deleted', 1, { outcome: 'error' });
+    return Response.json(
+      { error: 'Failed to delete showcase from cloud storage.' },
+      { status: 500 }
+    );
+  } finally {
+    metric('showcase.delete_duration_ms', performance.now() - startedAt);
   }
 }

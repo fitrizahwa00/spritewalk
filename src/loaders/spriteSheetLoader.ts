@@ -86,7 +86,7 @@ export async function loadAsepriteSpriteSheet(
       const slice = frames.slice(tag.from, tag.to + 1);
       if (slice.length > 0) {
         clips.push({
-          id: `sheet-${i}-${tag.name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
+          id: `sheet-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}-${tag.name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
           name: tag.name,
           frames: slice,
           loopDirection: normalizeLoopDir(tag.direction),

@@ -1,17 +1,32 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Film, FlipHorizontal2, Grid3X3, Play, Plus, Trash2, Upload } from 'lucide-react';
+import {
+  ChevronDown,
+  ChevronUp,
+  Film,
+  FlipHorizontal2,
+  Grid3X3,
+  GripVertical,
+  Play,
+  Plus,
+  Trash2,
+  Upload,
+} from 'lucide-react';
 import type {
   AnimationClip,
   AnimationMapping,
   AnimationSet,
   CharacterAsset,
+  CharacterSlot,
   StagePreset,
   ViewerSettings,
 } from '../types';
 import { AnimationMapper } from './AnimationMapper';
+import { classifyClipKind, MAX_WALK_FRAMES } from '../loaders/autoMapper';
 
 interface SidebarProps {
   asset: CharacterAsset | null;
+  characters: CharacterSlot[];
+  activeCharacterId: string;
   sets: AnimationSet[];
   activeSetId: string;
   mapping: AnimationMapping;
@@ -19,6 +34,11 @@ interface SidebarProps {
   previewClipId: string | null;
   errorMsg: string | null;
   onImportFiles: (files: FileList | File[]) => void;
+  onAddCharacterFiles: (files: FileList | File[]) => void;
+  onSelectCharacter: (charId: string) => void;
+  onRenameCharacter: (charId: string, name: string) => void;
+  onDeleteCharacter: (charId: string) => void;
+  onReorderCharacters: (fromIndex: number, toIndex: number) => void;
   onOpenSpriteSheetSlicer: (file: File) => void;
   onAddClipFiles: (files: FileList | File[], clipName: string, durationMs: number) => void;
   onLoadDemo: (kind: 'topdown' | 'sidescroller') => void;
@@ -146,10 +166,12 @@ const DurationInput: React.FC<{
 
 const ClipFramesInput: React.FC<{
   totalFrames: number;
+  maxAllowed?: number;
   activeFrames: number | undefined;
   onCommit: (val: number | undefined) => void;
-}> = ({ totalFrames, activeFrames, onCommit }) => {
-  const effective = activeFrames ? Math.min(totalFrames, Math.max(1, activeFrames)) : totalFrames;
+}> = ({ totalFrames, maxAllowed, activeFrames, onCommit }) => {
+  const cap = maxAllowed ? Math.min(totalFrames, maxAllowed) : totalFrames;
+  const effective = activeFrames ? Math.min(cap, Math.max(1, activeFrames)) : cap;
   const [draft, setDraft] = useState(String(effective));
   const [focused, setFocused] = useState(false);
 
@@ -160,13 +182,13 @@ const ClipFramesInput: React.FC<{
   const commit = (raw: string) => {
     const trimmed = raw.trim();
     if (trimmed === '') {
-      setDraft(String(totalFrames));
-      onCommit(undefined);
+      setDraft(String(cap));
+      onCommit(cap >= totalFrames ? undefined : cap);
       return;
     }
     const parsed = Number(trimmed);
     if (Number.isFinite(parsed)) {
-      const clamped = Math.max(1, Math.min(totalFrames, Math.round(parsed)));
+      const clamped = Math.max(1, Math.min(cap, Math.round(parsed)));
       setDraft(String(clamped));
       onCommit(clamped >= totalFrames ? undefined : clamped);
     } else {
@@ -179,7 +201,7 @@ const ClipFramesInput: React.FC<{
   return (
     <div
       className={`clip-frames-wrap ${isTrimmed ? 'trimmed' : ''}`}
-      title={`Usable frames for this clip (1–${totalFrames})`}
+      title={`Usable frames for this clip (1–${cap})`}
     >
       <input
         type="text"
@@ -195,7 +217,7 @@ const ClipFramesInput: React.FC<{
           setDraft(digits);
           if (digits !== '') {
             const parsed = Number(digits);
-            if (parsed >= 1 && parsed <= totalFrames) {
+            if (parsed >= 1 && parsed <= cap) {
               onCommit(parsed >= totalFrames ? undefined : parsed);
             }
           }
@@ -210,7 +232,7 @@ const ClipFramesInput: React.FC<{
             e.currentTarget.blur();
           } else if (e.key === 'ArrowUp') {
             e.preventDefault();
-            const next = Math.min(totalFrames, (Number(draft) || 1) + 1);
+            const next = Math.min(cap, (Number(draft) || 1) + 1);
             setDraft(String(next));
             onCommit(next >= totalFrames ? undefined : next);
           } else if (e.key === 'ArrowDown') {
@@ -221,13 +243,15 @@ const ClipFramesInput: React.FC<{
           }
         }}
       />
-      <span className="ms-unit">/{totalFrames}f</span>
+      <span className="ms-unit">/{cap}f</span>
     </div>
   );
 };
 
 export const Sidebar: React.FC<SidebarProps> = ({
   asset,
+  characters,
+  activeCharacterId,
   sets,
   activeSetId,
   mapping,
@@ -235,6 +259,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   previewClipId,
   errorMsg,
   onImportFiles,
+  onAddCharacterFiles,
+  onSelectCharacter,
+  onRenameCharacter,
+  onDeleteCharacter,
+  onReorderCharacters,
   onOpenSpriteSheetSlicer,
   onAddClipFiles,
   onLoadDemo,
@@ -253,14 +282,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   const [tab, setTab] = useState<'import' | 'mapping' | 'stage'>('import');
   const [dragOver, setDragOver] = useState(false);
+  const [charDragOver, setCharDragOver] = useState(false);
+  const [draggingCharIdx, setDraggingCharIdx] = useState<number | null>(null);
+  const [dropTargetCharIdx, setDropTargetCharIdx] = useState<number | null>(null);
   const [newClipName, setNewClipName] = useState('walk');
   const [newClipFpsText, setNewClipFpsText] = useState('9');
 
   const mainInputRef = useRef<HTMLInputElement>(null);
+  const addCharInputRef = useRef<HTMLInputElement>(null);
   const addClipInputRef = useRef<HTMLInputElement>(null);
   const slicerInputRef = useRef<HTMLInputElement>(null);
 
   const clips = asset?.clips ?? [];
+  const activeCharacter = characters.find((c) => c.id === activeCharacterId) ?? characters[0] ?? null;
 
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
@@ -299,6 +333,156 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="sidebar-scroll">
         {tab === 'import' && (
           <>
+            {characters.length > 0 && activeCharacter && (
+              <div
+                className={`inspector-section char-pack-section ${charDragOver ? 'drag-over' : ''}`}
+                onDragOver={(e) => {
+                  if (!Array.from(e.dataTransfer.types).includes('Files')) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setCharDragOver(true);
+                }}
+                onDragLeave={() => setCharDragOver(false)}
+                onDrop={(e) => {
+                  if (!e.dataTransfer.files?.length) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setCharDragOver(false);
+                  onAddCharacterFiles(e.dataTransfer.files);
+                }}
+              >
+                <div className="section-header-inline">
+                  <div className="section-title">Characters ({characters.length})</div>
+                  <input
+                    ref={addCharInputRef}
+                    type="file"
+                    multiple
+                    accept=".ase,.aseprite,.png,.json,.webp"
+                    hidden
+                    onChange={(e) => {
+                      if (e.target.files && e.target.files.length > 0) {
+                        onAddCharacterFiles(e.target.files);
+                        e.target.value = '';
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="mini-btn"
+                    onClick={() => addCharInputRef.current?.click()}
+                    title="Add another separate character (e.g. Cow alongside Cat) into this showcase"
+                  >
+                    <Plus size={12} /> Add Character
+                  </button>
+                </div>
+
+                <div className="char-pack-list">
+                  {characters.map((ch, idx) => {
+                    const isActive = ch.id === activeCharacter.id;
+                    const firstClip = ch.asset.clips[0];
+                    const isDragging = draggingCharIdx === idx;
+                    const isDropTarget =
+                      dropTargetCharIdx === idx && draggingCharIdx !== null && draggingCharIdx !== idx;
+                    return (
+                      <div
+                        key={ch.id}
+                        draggable={characters.length > 1}
+                        onDragStart={(e) => {
+                          setDraggingCharIdx(idx);
+                          e.dataTransfer.effectAllowed = 'move';
+                          e.dataTransfer.setData('text/plain', ch.id);
+                        }}
+                        onDragOver={(e) => {
+                          if (draggingCharIdx === null) return;
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = 'move';
+                          if (dropTargetCharIdx !== idx) setDropTargetCharIdx(idx);
+                        }}
+                        onDragLeave={() => {
+                          if (dropTargetCharIdx === idx) setDropTargetCharIdx(null);
+                        }}
+                        onDrop={(e) => {
+                          if (draggingCharIdx === null) return;
+                          e.preventDefault();
+                          e.stopPropagation();
+                          if (draggingCharIdx !== idx) {
+                            onReorderCharacters(draggingCharIdx, idx);
+                          }
+                          setDraggingCharIdx(null);
+                          setDropTargetCharIdx(null);
+                        }}
+                        onDragEnd={() => {
+                          setDraggingCharIdx(null);
+                          setDropTargetCharIdx(null);
+                        }}
+                        className={`char-pack-row ${isActive ? 'active' : ''} ${isDragging ? 'dragging' : ''} ${isDropTarget ? 'drop-target' : ''}`}
+                        onClick={() => onSelectCharacter(ch.id)}
+                      >
+                        {characters.length > 1 && (
+                          <span className="char-drag-handle" title="Drag to reorder">
+                            <GripVertical size={12} />
+                          </span>
+                        )}
+                        <div className="clip-thumb-box char-thumb-sm">
+                          {firstClip && <ClipThumb clip={firstClip} />}
+                        </div>
+                        <div className="clip-info">
+                          <div className="clip-name">{ch.name}</div>
+                          <div className="clip-meta">
+                            {ch.asset.frameWidth}×{ch.asset.frameHeight} · {ch.sets.length}{' '}
+                            {ch.sets.length === 1 ? 'set' : 'sets'} · {ch.asset.clips.length}c
+                          </div>
+                        </div>
+                        {characters.length > 1 && (
+                          <div className="char-row-actions" onClick={(e) => e.stopPropagation()}>
+                            <button
+                              type="button"
+                              className="mini-icon-btn"
+                              disabled={idx === 0}
+                              title="Move up"
+                              onClick={() => onReorderCharacters(idx, idx - 1)}
+                            >
+                              <ChevronUp size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              className="mini-icon-btn"
+                              disabled={idx === characters.length - 1}
+                              title="Move down"
+                              onClick={() => onReorderCharacters(idx, idx + 1)}
+                            >
+                              <ChevronDown size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              className="mini-icon-btn danger"
+                              title="Remove character (Ctrl+Z to undo)"
+                              onClick={() => onDeleteCharacter(ch.id)}
+                            >
+                              <Trash2 size={11} />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="inline-form">
+                  <input
+                    type="text"
+                    className="studio-input"
+                    value={activeCharacter.name}
+                    placeholder="Character name (e.g. Cat)"
+                    onChange={(e) => onRenameCharacter(activeCharacter.id, e.target.value)}
+                  />
+                </div>
+                <p className="muted-note">
+                  Each character keeps its own clips, sets &amp; size — share all in 1 link.
+                </p>
+              </div>
+            )}
+
             <div className="inspector-section">
               <div
                 className={`dropzone ${dragOver ? 'drag-over' : ''}`}
@@ -326,7 +510,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <div className="dropzone-icon">
                   <Upload size={18} />
                 </div>
-                <div className="dropzone-title">Drop .aseprite or sprite sheet</div>
+                <div className="dropzone-title">
+                  {characters.length > 0 ? 'Replace active character' : 'Drop .aseprite or sprite sheet'}
+                </div>
                 <div className="dropzone-sub">
                   .aseprite / .ase · PNG sheet · .png + .json · PNG seq
                 </div>
@@ -437,6 +623,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           {clip.frames.length > 1 && (
                             <ClipFramesInput
                               totalFrames={clip.frames.length}
+                              maxAllowed={
+                                classifyClipKind(clip.name) === 'walk'
+                                  ? MAX_WALK_FRAMES
+                                  : undefined
+                              }
                               activeFrames={clip.activeFrames}
                               onCommit={(val) => onUpdateClipActiveFrames(clip.id, val)}
                             />

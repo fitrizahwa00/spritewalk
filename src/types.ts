@@ -118,6 +118,33 @@ export interface CharacterAsset {
   layers?: { name: string; visible: boolean }[];
 }
 
+export interface CharacterSlot {
+  id: string;
+  name: string;
+  asset: CharacterAsset;
+  sets: AnimationSet[];
+  activeSetId: string;
+}
+
+export interface SerializedCharacterSlot {
+  id: string;
+  name: string;
+  frameWidth: number;
+  frameHeight: number;
+  atlasDataUrl: string; // empty string means reuse top-level bundle.atlasDataUrl
+  columns: number;
+  clips: {
+    id: string;
+    name: string;
+    activeFrames?: number;
+    loopDirection: LoopDirection;
+    frames: { index: number; duration: number }[];
+  }[];
+  mapping: AnimationMapping;
+  sets: AnimationSet[];
+  activeSetId: string;
+}
+
 export interface SerializedShowcaseBundle {
   version: 1;
   name: string;
@@ -128,11 +155,43 @@ export interface SerializedShowcaseBundle {
   clips: {
     id: string;
     name: string;
+    activeFrames?: number;
     loopDirection: LoopDirection;
     frames: { index: number; duration: number }[];
   }[];
   mapping: AnimationMapping;
   sets?: AnimationSet[];
   activeSetId?: string;
+  characters?: SerializedCharacterSlot[];
+  activeCharacterId?: string;
   settings: Partial<ViewerSettings>;
+}
+
+export interface SavedLibraryItem {
+  id: string;
+  name: string;
+  createdAt: number;
+  updatedAt: number;
+  frameWidth: number;
+  frameHeight: number;
+  clipCount: number;
+  setCount: number;
+  characterCount?: number;
+  mode: ViewMode;
+  thumbDataUrl: string;
+  byteSize: number;
+}
+
+export interface SavedLibraryRecord extends SavedLibraryItem {
+  bundle: SerializedShowcaseBundle;
+}
+
+export interface SharedCloudLink {
+  id: string;
+  url: string;
+  title: string;
+  createdAt: number;
+  byteSize: number;
+  deleteToken: string;
+  thumbDataUrl?: string;
 }

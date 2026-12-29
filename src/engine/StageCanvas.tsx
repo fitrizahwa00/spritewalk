@@ -4,6 +4,7 @@ import type {
   AnimationMapping,
   AnimationSet,
   CharacterAsset,
+  CharacterSlot,
   CustomActionBinding,
   Direction4,
   LoopDirection,
@@ -18,11 +19,33 @@ export interface StageCanvasProps {
   sets: AnimationSet[];
   activeSetId: string;
   onSelectSet: (setId: string) => void;
+  characters?: CharacterSlot[];
+  activeCharacterId?: string;
+  onSelectCharacter?: (charId: string) => void;
   settings: ViewerSettings;
   previewClipId: string | null;
   onClearPreviewClip: () => void;
   onHudUpdate?: (info: HudTelemetry) => void;
 }
+
+const MiniCharThumb: React.FC<{ asset: CharacterAsset }> = ({ asset }) => {
+  const ref = useRef<HTMLCanvasElement>(null);
+  const firstFrame = asset.clips[0]?.frames[0];
+  useEffect(() => {
+    const canvas = ref.current;
+    if (!canvas || !firstFrame) return;
+    canvas.width = firstFrame.width;
+    canvas.height = firstFrame.height;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.imageSmoothingEnabled = false;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(firstFrame.canvas, 0, 0);
+    }
+  }, [firstFrame]);
+  if (!firstFrame) return null;
+  return <canvas ref={ref} className="stage-char-thumb" />;
+};
 
 export interface HudTelemetry {
   activeClipName: string;
@@ -130,7 +153,24 @@ function resolveMovementClip(
       return { clip: oppIdle, flipX: !slotFlip(oppIdleSlot), stateLabel: 'Idle', maxFrames: slotLimit(oppIdleSlot), overrideDurationMs: idleDur };
     }
     const genIdle = get(mapping.idle);
-    return { clip: genIdle, flipX: flipX !== slotFlip('idle'), stateLabel: 'Idle', maxFrames: slotLimit('idle'), overrideDurationMs: idleDur };
+    if (genIdle) {
+      return { clip: genIdle, flipX: flipX !== slotFlip('idle'), stateLabel: 'Idle', maxFrames: slotLimit('idle'), overrideDurationMs: idleDur };
+    }
+    // Set-scoped fallback for Side-Scroller: stay strictly inside THIS set
+    const sideFallback: MappingSlotKey[] = ['idleDown', 'walk', 'walkRight', 'walkLeft', 'walkDown', 'run'];
+    for (const s of sideFallback) {
+      const c = get(mapping[s]);
+      if (c) {
+        return {
+          clip: c,
+          flipX: flipX !== slotFlip(s),
+          stateLabel: moving ? (running ? 'Run' : 'Walk') : 'Idle',
+          maxFrames: slotLimit(s),
+          overrideDurationMs: s.startsWith('idle') ? idleDur : s.startsWith('run') ? runDur : walkDur,
+        };
+      }
+    }
+    return { clip: null, flipX: false, stateLabel: 'Idle' };
   }
 
   // Top-Down mode
@@ -182,16 +222,28 @@ function resolveMovementClip(
       return { clip: get(mapping.walkLeft), flipX: !slotFlip('walkLeft'), stateLabel: running ? 'Run' : 'Walk', maxFrames: slotLimit('walkLeft'), overrideDurationMs: walkDur };
     }
 
-    const genWalk = get(mapping.walk) ?? get(mapping.walkDown) ?? get(mapping.walkRight);
-    const genWalkSlot: MappingSlotKey = get(mapping.walk) ? 'walk' : get(mapping.walkDown) ? 'walkDown' : 'walkRight';
-    if (genWalk) {
-      return {
-        clip: genWalk,
-        flipX: defaultFlip(facing) !== slotFlip(genWalkSlot),
-        stateLabel: running ? 'Run' : 'Walk',
-        maxFrames: slotLimit(genWalkSlot),
-        overrideDurationMs: walkDur,
-      };
+    const genWalkSlot: MappingSlotKey | null = get(mapping.walk)
+      ? 'walk'
+      : get(mapping.walkDown)
+        ? 'walkDown'
+        : get(mapping.walkRight)
+          ? 'walkRight'
+          : get(mapping.walkLeft)
+            ? 'walkLeft'
+            : get(mapping.walkUp)
+              ? 'walkUp'
+              : null;
+    if (genWalkSlot) {
+      const genWalk = get(mapping[genWalkSlot]);
+      if (genWalk) {
+        return {
+          clip: genWalk,
+          flipX: defaultFlip(facing) !== slotFlip(genWalkSlot),
+          stateLabel: running ? 'Run' : 'Walk',
+          maxFrames: slotLimit(genWalkSlot),
+          overrideDurationMs: walkDur,
+        };
+      }
     }
   }
 
@@ -214,9 +266,54 @@ function resolveMovementClip(
     return { clip: get(mapping.idleLeft), flipX: !slotFlip('idleLeft'), stateLabel: 'Idle', maxFrames: slotLimit('idleLeft'), overrideDurationMs: idleDur };
   }
 
-  const genIdle = get(mapping.idle) ?? get(mapping.idleDown) ?? get(mapping.idleRight);
-  const genIdleSlot: MappingSlotKey = get(mapping.idle) ? 'idle' : get(mapping.idleDown) ? 'idleDown' : 'idleRight';
-  return { clip: genIdle, flipX: defaultFlip(facing) !== slotFlip(genIdleSlot), stateLabel: 'Idle', maxFrames: slotLimit(genIdleSlot), overrideDurationMs: idleDur };
+  // Set-scoped fallback: ONLY fall back to clips mapped inside THIS set — NEVER another set!
+  const idleFallbackOrder: MappingSlotKey[] = [
+    'idle',
+    'idleDown',
+    'idleRight',
+    'idleLeft',
+    'idleUp',
+  ];
+  for (const s of idleFallbackOrder) {
+    const c = get(mapping[s]);
+    if (c) {
+      return {
+        clip: c,
+        flipX: defaultFlip(facing) !== slotFlip(s),
+        stateLabel: 'Idle',
+        maxFrames: slotLimit(s),
+        overrideDurationMs: idleDur,
+      };
+    }
+  }
+
+  // If this set has Walk/Run mapped but no Idle yet, stay inside this set rather than leaking another set
+  const crossFallbackOrder: MappingSlotKey[] = [
+    'walkDown',
+    'walkRight',
+    'walkLeft',
+    'walkUp',
+    'walk',
+    'runDown',
+    'runRight',
+    'runLeft',
+    'runUp',
+    'run',
+  ];
+  for (const s of crossFallbackOrder) {
+    const c = get(mapping[s]);
+    if (c) {
+      return {
+        clip: c,
+        flipX: defaultFlip(facing) !== slotFlip(s),
+        stateLabel: moving ? (running ? 'Run' : 'Walk') : 'Idle',
+        maxFrames: slotLimit(s),
+        overrideDurationMs: s.startsWith('run') ? runDur : walkDur,
+      };
+    }
+  }
+
+  return { clip: null, flipX: false, stateLabel: 'Idle' };
 }
 
 function drawStageBackground(
@@ -421,6 +518,9 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
   sets,
   activeSetId,
   onSelectSet,
+  characters = [],
+  activeCharacterId = '',
+  onSelectCharacter,
   settings,
   previewClipId,
   onClearPreviewClip,
@@ -448,7 +548,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
     lastHudTime: 0,
   });
 
-  // Reset facing and animation cleanly when mode or asset changes
+  // Reset facing and animation cleanly when mode, asset, or active set changes
   useEffect(() => {
     stateRef.current.jumpY = 0;
     stateRef.current.vy = 0;
@@ -456,6 +556,14 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
     stateRef.current.holdAction = null;
     stateRef.current.facing = settings.mode === 'topdown' ? 'down' : 'right';
   }, [settings.mode, asset]);
+
+  useEffect(() => {
+    stateRef.current.oneshotAction = null;
+    stateRef.current.holdAction = null;
+    stateRef.current.activeClipId = null;
+    stateRef.current.seqIndex = 0;
+    stateRef.current.frameTimer = 0;
+  }, [activeSetId, activeCharacterId]);
 
   // Keyboard listeners
   useEffect(() => {
@@ -675,7 +783,8 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
           st.jumpY < 0,
           st.vy
         );
-        activeClip = res.clip ?? asset.clips[0] ?? null;
+        // Never leak asset.clips[0] from another animation set when the active set is unmapped
+        activeClip = res.clip;
         flipX = res.flipX;
         stateLabel = res.stateLabel;
         maxFrames = res.maxFrames;
@@ -689,9 +798,10 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
         const clipCap = activeClip.activeFrames
           ? Math.min(activeClip.frames.length, Math.max(1, activeClip.activeFrames))
           : activeClip.frames.length;
-        const usableCount = maxFrames
-          ? Math.min(clipCap, Math.max(1, maxFrames))
-          : clipCap;
+        const usableCount =
+          maxFrames !== undefined
+            ? Math.min(activeClip.frames.length, Math.max(1, maxFrames))
+            : clipCap;
         const seq = buildFrameSequence(usableCount, activeClip.loopDirection);
         if (st.activeClipId !== activeClip.id) {
           st.activeClipId = activeClip.id;
@@ -828,7 +938,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
       cancelAnimationFrame(rafId);
       ro.disconnect();
     };
-  }, [asset, mapping, settings, previewClipId, onHudUpdate]);
+  }, [asset, mapping, activeSetId, activeCharacterId, settings, previewClipId, onHudUpdate]);
 
   // Helpers for virtual touch / click controls
   const pressVirtual = (key: string) => {
@@ -874,23 +984,78 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
         }}
       />
 
-      {/* Floating Animation Set Switcher (shown whenever 2+ sets exist, e.g. Healthy / Sick) */}
-      {sets.length > 1 && !previewClipId && (
-        <div className="stage-set-switcher" role="tablist" aria-label="Animation sets">
-          {sets.map((s) => (
-            <button
-              key={s.id}
-              type="button"
-              role="tab"
-              aria-selected={s.id === activeSetId}
-              className={`stage-set-pill ${s.id === activeSetId ? 'active' : ''}`}
-              onClick={() => onSelectSet(s.id)}
-            >
-              {s.name}
-            </button>
-          ))}
+      {/* Floating Character & Animation Set Switchers */}
+      {!previewClipId && (characters.length > 1 || sets.length > 1) && (
+        <div className="stage-switchers-stack">
+          {characters.length > 1 && onSelectCharacter && (
+            <div className="stage-set-switcher char-switcher" role="tablist" aria-label="Characters">
+              {characters.map((ch) => (
+                <button
+                  key={ch.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={ch.id === activeCharacterId}
+                  className={`stage-set-pill char-pill ${ch.id === activeCharacterId ? 'active' : ''}`}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    onSelectCharacter(ch.id);
+                  }}
+                >
+                  <MiniCharThumb asset={ch.asset} />
+                  <span>{ch.name}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {sets.length > 1 && (
+            <div className="stage-set-switcher" role="tablist" aria-label="Animation sets">
+              {sets.map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={s.id === activeSetId}
+                  className={`stage-set-pill ${s.id === activeSetId ? 'active' : ''}`}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    onSelectSet(s.id);
+                  }}
+                >
+                  {s.name}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
+
+      {/* Unmapped set indicator so users never confuse an empty set with another set */}
+      {!previewClipId &&
+        !(
+          mapping.idle ||
+          mapping.idleDown ||
+          mapping.idleUp ||
+          mapping.idleLeft ||
+          mapping.idleRight ||
+          mapping.walk ||
+          mapping.walkDown ||
+          mapping.walkUp ||
+          mapping.walkLeft ||
+          mapping.walkRight ||
+          mapping.run ||
+          mapping.runDown ||
+          mapping.runUp ||
+          mapping.runLeft ||
+          mapping.runRight
+        ) && (
+          <div className="preview-banner">
+            <span>
+              Set <strong>{sets.find((s) => s.id === activeSetId)?.name ?? 'Current'}</strong> has no
+              clips mapped yet — assign clips in Mapping.
+            </span>
+          </div>
+        )}
 
       {/* Preview override banner */}
       {previewClipId && (

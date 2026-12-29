@@ -11,28 +11,43 @@ import {
   Loader2,
   X,
 } from 'lucide-react';
-import type { AnimationSet, CharacterAsset, ViewerSettings } from '../types';
+import type {
+  AnimationSet,
+  CharacterAsset,
+  CharacterSlot,
+  SharedCloudLink,
+  ViewerSettings,
+} from '../types';
 import { encodeBundleToHash, serializeShowcaseBundle } from '../engine/spriteAtlas';
 import { generateStandaloneShowcaseHtml } from '../exporter/standaloneHtmlExporter';
+import { createAssetThumbnailDataUrl } from '../storage/projectLibrary';
 
 interface ShareModalProps {
+  projectName?: string;
   asset: CharacterAsset;
   sets: AnimationSet[];
   activeSetId: string;
+  characters?: CharacterSlot[];
+  activeCharacterId?: string;
   settings: ViewerSettings;
   onClose: () => void;
   onEnterClientMode: () => void;
+  onCloudLinkCreated?: (link: SharedCloudLink) => void;
 }
 
 export const ShareModal: React.FC<ShareModalProps> = ({
+  projectName,
   asset,
   sets,
   activeSetId,
+  characters = [],
+  activeCharacterId,
   settings,
   onClose,
   onEnterClientMode,
+  onCloudLinkCreated,
 }) => {
-  const [projectTitle, setProjectTitle] = useState(asset.name);
+  const [projectTitle, setProjectTitle] = useState(projectName || asset.name);
   const [cloudUrl, setCloudUrl] = useState<string | null>(null);
   const [cloudTitle, setCloudTitle] = useState<string>('');
   const [cloudSaving, setCloudSaving] = useState(false);
@@ -46,18 +61,26 @@ export const ShareModal: React.FC<ShareModalProps> = ({
         { ...asset, name: projectTitle || asset.name },
         sets,
         activeSetId,
-        settings
+        settings,
+        {
+          projectName: projectTitle || projectName || asset.name,
+          characters: characters.length > 0 ? characters : undefined,
+          activeCharacterId,
+        }
       ),
-    [asset, projectTitle, sets, activeSetId, settings]
+    [asset, projectTitle, projectName, sets, activeSetId, characters, activeCharacterId, settings]
   );
 
-  const bundleSizeKb = useMemo(() => {
+  const bundleByteSize = useMemo(() => {
     try {
-      return (new Blob([JSON.stringify(bundle)]).size / 1024).toFixed(1);
+      return new Blob([JSON.stringify(bundle)]).size;
     } catch {
-      return '0.0';
+      return 0;
     }
   }, [bundle]);
+
+  const bundleSizeKb = (bundleByteSize / 1024).toFixed(1);
+  const exceedsCloudLimit = bundleByteSize > 4 * 1024 * 1024;
 
   const encodedHash = useMemo(() => {
     try {
@@ -111,7 +134,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
         body: JSON.stringify(bundle),
       });
       const data = (await res.json().catch(() => null)) as
-        | { id?: string; error?: string }
+        | { id?: string; deleteToken?: string; error?: string }
         | null;
 
       if (!res.ok || !data?.id) {
@@ -126,6 +149,18 @@ export const ShareModal: React.FC<ShareModalProps> = ({
       const shortUrl = `${window.location.origin}/?s=${data.id}`;
       setCloudUrl(shortUrl);
       setCloudTitle(projectTitle);
+
+      if (onCloudLinkCreated && data.deleteToken) {
+        onCloudLinkCreated({
+          id: data.id,
+          url: shortUrl,
+          title: (projectTitle || asset.name).trim() || 'Untitled Showcase',
+          createdAt: Date.now(),
+          byteSize: new Blob([JSON.stringify(bundle)]).size,
+          deleteToken: data.deleteToken,
+          thumbDataUrl: createAssetThumbnailDataUrl(asset),
+        });
+      }
 
       await copyText(shortUrl, () => {
         setCopiedCloud(true);
@@ -171,7 +206,12 @@ export const ShareModal: React.FC<ShareModalProps> = ({
             <h2>Share Showcase</h2>
             <p>
               Create a short cloud link or export an interactive WASD preview
-              {sets.length > 1 ? ` (includes all ${sets.length} animation sets)` : ''}.
+              {characters.length > 1
+                ? ` (includes all ${characters.length} characters)`
+                : sets.length > 1
+                  ? ` (includes all ${sets.length} animation sets)`
+                  : ''}
+              .
             </p>
           </div>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Close modal">
@@ -230,13 +270,20 @@ export const ShareModal: React.FC<ShareModalProps> = ({
                 </div>
               )}
 
+              {exceedsCloudLimit && (
+                <div className="error-banner">
+                  Pack size ({(bundleByteSize / (1024 * 1024)).toFixed(2)} MB) exceeds the 4 MB
+                  cloud link limit. Remove a character or download Standalone HTML instead.
+                </div>
+              )}
+
               {cloudError && <div className="error-banner">{cloudError}</div>}
 
               <div className="share-card-actions">
                 <button
                   type="button"
                   className="btn-primary"
-                  disabled={cloudSaving}
+                  disabled={cloudSaving || exceedsCloudLimit}
                   onClick={() => void handleCreateCloudLink()}
                 >
                   {cloudSaving ? (

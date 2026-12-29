@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Copy, FlipHorizontal2, Plus, Trash2 } from 'lucide-react';
+import { Copy, FlipHorizontal2, Plus, Sparkles, Trash2 } from 'lucide-react';
 import type {
   AnimationClip,
   AnimationMapping,
@@ -9,6 +9,13 @@ import type {
   MappingSlotKey,
   ViewMode,
 } from '../types';
+import {
+  extractSemanticGroupTokens,
+  getDefaultSlotFrameLimit,
+  inferAnimationMapping,
+  isWalkOrRunSlot,
+  MAX_WALK_FRAMES,
+} from '../loaders/autoMapper';
 
 interface AnimationMapperProps {
   clips: AnimationClip[];
@@ -27,10 +34,14 @@ interface AnimationMapperProps {
 
 const SlotFrameInput: React.FC<{
   totalFrames: number;
+  clipDefaultFrames: number;
+  maxAllowed?: number;
   limit: number | undefined;
   onCommit: (limit: number | undefined) => void;
-}> = ({ totalFrames, limit, onCommit }) => {
-  const effective = limit ? Math.min(totalFrames, Math.max(1, limit)) : totalFrames;
+}> = ({ totalFrames, clipDefaultFrames, maxAllowed, limit, onCommit }) => {
+  const cap = maxAllowed ? Math.min(totalFrames, maxAllowed) : totalFrames;
+  const fallback = Math.min(cap, Math.max(1, clipDefaultFrames));
+  const effective = limit !== undefined ? Math.min(cap, Math.max(1, limit)) : fallback;
   const [draft, setDraft] = useState(String(effective));
   const [focused, setFocused] = useState(false);
 
@@ -40,29 +51,32 @@ const SlotFrameInput: React.FC<{
     }
   }, [effective, focused]);
 
+  const toStoredLimit = (val: number): number | undefined =>
+    val === fallback ? undefined : val;
+
   const commit = (raw: string) => {
     const trimmed = raw.trim();
     if (trimmed === '') {
-      setDraft(String(totalFrames));
+      setDraft(String(fallback));
       onCommit(undefined);
       return;
     }
     const parsed = Number(trimmed);
     if (Number.isFinite(parsed)) {
-      const clamped = Math.max(1, Math.min(totalFrames, Math.round(parsed)));
+      const clamped = Math.max(1, Math.min(cap, Math.round(parsed)));
       setDraft(String(clamped));
-      onCommit(clamped >= totalFrames ? undefined : clamped);
+      onCommit(toStoredLimit(clamped));
     } else {
       setDraft(String(effective));
     }
   };
 
-  const isTrimmed = limit !== undefined && limit < totalFrames;
+  const isTrimmed = effective < cap;
 
   return (
     <div
       className={`slot-frames-wrap ${isTrimmed ? 'trimmed' : ''}`}
-      title={`Frames to play (1–${totalFrames})`}
+      title={`Frames to play (1–${cap})`}
     >
       <input
         type="text"
@@ -78,8 +92,8 @@ const SlotFrameInput: React.FC<{
           setDraft(digits);
           if (digits !== '') {
             const parsed = Number(digits);
-            if (parsed >= 1 && parsed <= totalFrames) {
-              onCommit(parsed >= totalFrames ? undefined : parsed);
+            if (parsed >= 1 && parsed <= cap) {
+              onCommit(toStoredLimit(parsed));
             }
           }
         }}
@@ -93,18 +107,18 @@ const SlotFrameInput: React.FC<{
             e.currentTarget.blur();
           } else if (e.key === 'ArrowUp') {
             e.preventDefault();
-            const next = Math.min(totalFrames, (Number(draft) || 1) + 1);
+            const next = Math.min(cap, (Number(draft) || 1) + 1);
             setDraft(String(next));
-            onCommit(next >= totalFrames ? undefined : next);
+            onCommit(toStoredLimit(next));
           } else if (e.key === 'ArrowDown') {
             e.preventDefault();
             const next = Math.max(1, (Number(draft) || 1) - 1);
             setDraft(String(next));
-            onCommit(next >= totalFrames ? undefined : next);
+            onCommit(toStoredLimit(next));
           }
         }}
       />
-      <span className="slot-frames-unit">/{totalFrames}f</span>
+      <span className="slot-frames-unit">/{cap}f</span>
     </div>
   );
 };
@@ -212,11 +226,78 @@ export const AnimationMapper: React.FC<AnimationMapperProps> = ({
 
   const updateSlot = (key: MappingSlotKey, value: string) => {
     const nextLimits = { ...(mapping.slotFrameLimit ?? {}) };
-    delete nextLimits[key];
-    onChange({
-      ...mapping,
+    if (value) {
+      const selected = clips.find((c) => c.id === value);
+      const total = selected ? selected.frames.length : 0;
+      const clipEff = selected ? selected.activeFrames ?? selected.frames.length : 0;
+      const defLimit = total > 0 ? getDefaultSlotFrameLimit(key, total) : undefined;
+      if (defLimit !== undefined && defLimit !== clipEff) nextLimits[key] = defLimit;
+      else delete nextLimits[key];
+    } else {
+      delete nextLimits[key];
+    }
+
+    const previousClipId = mapping[key];
+    const patch: Partial<AnimationMapping> = {
       [key]: value || null,
       slotFrameLimit: nextLimits,
+    };
+
+    // In Side-Scroller mode, changing primary Idle/Walk/Run clears stale directional overrides
+    // so the newly chosen clip takes effect immediately instead of being shadowed.
+    if (mode === 'sidescroller') {
+      if (key === 'idle') {
+        patch.idleLeft = null;
+        patch.idleRight = null;
+      } else if (key === 'walk') {
+        patch.walkLeft = null;
+        patch.walkRight = null;
+      } else if (key === 'run') {
+        patch.runLeft = null;
+        patch.runRight = null;
+      }
+    } else if (mode === 'topdown' && previousClipId) {
+      // In Top-Down mode, if Fallback still pointed to the same stale clip being replaced on a
+      // directional slot (e.g. after duplicating Healthy -> Sick), clear Fallback so it won't leak.
+      if (
+        (key === 'idleDown' || key === 'idleUp' || key === 'idleLeft' || key === 'idleRight') &&
+        mapping.idle === previousClipId
+      ) {
+        patch.idle = null;
+        delete nextLimits.idle;
+      } else if (
+        (key === 'walkDown' || key === 'walkUp' || key === 'walkLeft' || key === 'walkRight') &&
+        mapping.walk === previousClipId
+      ) {
+        patch.walk = null;
+        delete nextLimits.walk;
+      } else if (
+        (key === 'runDown' || key === 'runUp' || key === 'runLeft' || key === 'runRight') &&
+        mapping.run === previousClipId
+      ) {
+        patch.run = null;
+        delete nextLimits.run;
+      }
+    }
+
+    onChange({
+      ...mapping,
+      ...patch,
+    });
+  };
+
+  const handleAutoMapFromTags = () => {
+    if (clips.length === 0) return;
+    const otherSetTokens = sets
+      .filter((s) => s.id !== activeSet.id)
+      .flatMap((s) => extractSemanticGroupTokens(s.name));
+    const inferred = inferAnimationMapping(clips, activeSet.name, {
+      excludeGroupTokens: otherSetTokens,
+    });
+    onChange({
+      ...inferred.mapping,
+      groupDurationMs: mapping.groupDurationMs ?? {},
+      actions: mapping.actions,
     });
   };
 
@@ -268,7 +349,7 @@ export const AnimationMapper: React.FC<AnimationMapperProps> = ({
     const assignedClip = assignedClipId ? clips.find((c) => c.id === assignedClipId) : null;
 
     return (
-      <div className="map-row" key={slotKey}>
+      <div className="map-row" key={`${activeSet.id}-${slotKey}`}>
         <span className="map-label">
           {label}
           {options?.hint && <small className="map-hint">{options.hint}</small>}
@@ -286,9 +367,11 @@ export const AnimationMapper: React.FC<AnimationMapperProps> = ({
               </option>
             ))}
           </select>
-          {assignedClip && (assignedClip.activeFrames ?? assignedClip.frames.length) > 1 && (
+          {assignedClip && assignedClip.frames.length > 1 && (
             <SlotFrameInput
-              totalFrames={assignedClip.activeFrames ?? assignedClip.frames.length}
+              totalFrames={assignedClip.frames.length}
+              clipDefaultFrames={assignedClip.activeFrames ?? assignedClip.frames.length}
+              maxAllowed={isWalkOrRunSlot(slotKey) ? MAX_WALK_FRAMES : undefined}
               limit={mapping.slotFrameLimit?.[slotKey]}
               onCommit={(lim) => updateSlotFrameLimit(slotKey, lim)}
             />
@@ -346,14 +429,25 @@ export const AnimationMapper: React.FC<AnimationMapperProps> = ({
       <div className="inspector-section">
         <div className="section-header-inline">
           <div className="section-title">Animation Sets</div>
-          <button
-            type="button"
-            className="mini-btn"
-            onClick={() => onCreateSet(false)}
-            title="Create a new Idle/Walk animation set (e.g. Sick, Injured, Armed)"
-          >
-            <Plus size={12} /> New Set
-          </button>
+          <div style={{ display: 'flex', gap: 4 }}>
+            <button
+              type="button"
+              className="mini-btn"
+              disabled={clips.length === 0}
+              onClick={handleAutoMapFromTags}
+              title="Auto-map Idle & Walk slots from Aseprite tag names (matches set name too)"
+            >
+              <Sparkles size={11} /> Auto-map
+            </button>
+            <button
+              type="button"
+              className="mini-btn"
+              onClick={() => onCreateSet(false)}
+              title="Create a new Idle/Walk animation set (e.g. Sick, Injured, Armed)"
+            >
+              <Plus size={12} /> New Set
+            </button>
+          </div>
         </div>
 
         <div className="set-chips">
@@ -362,7 +456,10 @@ export const AnimationMapper: React.FC<AnimationMapperProps> = ({
               key={s.id}
               type="button"
               className={`set-chip ${s.id === activeSet.id ? 'active' : ''}`}
-              onClick={() => onSelectSet(s.id)}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onSelectSet(s.id);
+              }}
             >
               {s.name}
             </button>
@@ -628,9 +725,10 @@ export const AnimationMapper: React.FC<AnimationMapperProps> = ({
                         </option>
                       ))}
                     </select>
-                    {actClip && (actClip.activeFrames ?? actClip.frames.length) > 1 && (
+                    {actClip && actClip.frames.length > 1 && (
                       <SlotFrameInput
-                        totalFrames={actClip.activeFrames ?? actClip.frames.length}
+                        totalFrames={actClip.frames.length}
+                        clipDefaultFrames={actClip.activeFrames ?? actClip.frames.length}
                         limit={act.maxFrames}
                         onCommit={(lim) => updateAction(act.id, { maxFrames: lim })}
                       />

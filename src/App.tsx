@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Eye,
   Film,
+  FolderOpen,
   Grid3X3,
   Minus,
   Moon,
@@ -9,6 +10,7 @@ import {
   PanelRightOpen,
   Plus,
   Redo2,
+  Save,
   Share2,
   SlidersHorizontal,
   Sun,
@@ -19,14 +21,27 @@ import type {
   AnimationMapping,
   AnimationSet,
   CharacterAsset,
+  CharacterSlot,
+  SavedLibraryItem,
+  SavedLibraryRecord,
   SerializedShowcaseBundle,
+  SharedCloudLink,
   StagePreset,
   ViewerSettings,
 } from './types';
 import { parseAsepriteBuffer } from './loaders/asepriteParser';
 import { loadAsepriteSpriteSheet } from './loaders/spriteSheetLoader';
 import { createClipFromPngSequence, loadPngSequenceFiles } from './loaders/pngSequenceLoader';
-import { inferAnimationMapping } from './loaders/autoMapper';
+import {
+  applyDefaultClipActiveFrames,
+  DEFAULT_IDLE_DURATION_MS,
+  DEFAULT_WALK_DURATION_MS,
+  extractSemanticGroupTokens,
+  inferAnimationMapping,
+  inferAnimationSets,
+  isMappingPopulated,
+  nextAnimationSetId,
+} from './loaders/autoMapper';
 import {
   createSideScrollerDemoCharacter,
   createTopDownDemoCharacter,
@@ -37,6 +52,25 @@ import { Sidebar } from './components/Sidebar';
 import { ShareModal } from './components/ShareModal';
 import { SpriteSheetSlicerModal } from './components/SpriteSheetSlicerModal';
 import { GifExportModal } from './components/GifExportModal';
+import { LibraryModal } from './components/LibraryModal';
+import {
+  deleteLibraryProject,
+  deleteLibraryProjects,
+  duplicateLibraryProject,
+  exportAllLibraryProjects,
+  getAutoSaveEnabled,
+  getLastOpenedProjectId,
+  getLibraryRecord,
+  importLibraryRecords,
+  listLibraryItems,
+  listSharedCloudLinks,
+  removeSharedCloudLinkRecord,
+  renameLibraryProject,
+  saveProjectToLibrary,
+  saveSharedCloudLink,
+  setAutoSaveEnabled,
+  setLastOpenedProjectId,
+} from './storage/projectLibrary';
 
 function recommendZoom(width: number, height: number): number {
   const maxDim = Math.max(width, height);
@@ -69,7 +103,10 @@ function createEmptyMapping(base?: Partial<AnimationMapping>): AnimationMapping 
     fall: null,
     flipSlots: {},
     slotFrameLimit: {},
-    groupDurationMs: {},
+    groupDurationMs: {
+      idle: DEFAULT_IDLE_DURATION_MS,
+      walk: DEFAULT_WALK_DURATION_MS,
+    },
     autoFlipHorizontal: base?.autoFlipHorizontal ?? true,
     defaultFacing: base?.defaultFacing ?? 'right',
     actions: [],
@@ -101,10 +138,17 @@ function cleanMappingClipRefs(mapping: AnimationMapping, clipId: string): Animat
   };
 }
 
+let charSeq = 0;
+function nextCharacterId(name: string): string {
+  charSeq += 1;
+  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'char';
+  return `char-${Date.now()}-${charSeq}-${Math.random().toString(36).slice(2, 5)}-${slug}`;
+}
+
 interface ProjectSnapshot {
-  asset: CharacterAsset | null;
-  sets: AnimationSet[];
-  activeSetId: string;
+  projectName: string;
+  characters: CharacterSlot[];
+  activeCharacterId: string | null;
 }
 
 const DEFAULT_SET: AnimationSet = {
@@ -114,15 +158,42 @@ const DEFAULT_SET: AnimationSet = {
 };
 
 const INITIAL_PROJECT: ProjectSnapshot = {
-  asset: null,
-  sets: [DEFAULT_SET],
-  activeSetId: DEFAULT_SET.id,
+  projectName: '',
+  characters: [],
+  activeCharacterId: null,
 };
+
+function updateActiveCharacter(
+  prev: ProjectSnapshot,
+  updater: (ch: CharacterSlot) => CharacterSlot | null
+): ProjectSnapshot {
+  const target =
+    (prev.activeCharacterId
+      ? prev.characters.find((c) => c.id === prev.activeCharacterId)
+      : null) ?? prev.characters[0];
+  if (!target) return prev;
+  const updated = updater(target);
+  if (updated === target) return prev;
+  if (updated === null) {
+    const nextChars = prev.characters.filter((c) => c.id !== target.id);
+    return {
+      projectName: nextChars.length === 1 ? nextChars[0].name : prev.projectName,
+      characters: nextChars,
+      activeCharacterId: nextChars[0]?.id ?? null,
+    };
+  }
+  const nextChars = prev.characters.map((c) => (c.id === target.id ? updated : c));
+  return {
+    ...prev,
+    projectName: prev.characters.length === 1 ? updated.name : prev.projectName,
+    characters: nextChars,
+  };
+}
 
 const DEFAULT_SETTINGS: ViewerSettings = {
   mode: 'topdown',
   zoom: 6,
-  moveSpeed: 75,
+  moveSpeed: 40,
   runMultiplier: 1.6,
   animSpeed: 1.0,
   stage: 'grid-light',
@@ -157,7 +228,14 @@ export const App: React.FC = () => {
     future: [],
   });
 
-  const { asset, sets, activeSetId } = history.present;
+  const { projectName, characters, activeCharacterId } = history.present;
+  const activeCharacter =
+    (activeCharacterId ? characters.find((c) => c.id === activeCharacterId) : null) ??
+    characters[0] ??
+    null;
+  const asset = activeCharacter?.asset ?? null;
+  const sets = activeCharacter?.sets ?? [DEFAULT_SET];
+  const activeSetId = activeCharacter?.activeSetId ?? DEFAULT_SET.id;
   const activeSet = sets.find((s) => s.id === activeSetId) ?? sets[0];
   const mapping = activeSet.mapping;
 
@@ -170,8 +248,16 @@ export const App: React.FC = () => {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [previewClipId, setPreviewClipId] = useState<string | null>(null);
   const [shareOpen, setShareOpen] = useState(false);
+  const [libraryOpen, setLibraryOpen] = useState(false);
+  const [libraryItems, setLibraryItems] = useState<SavedLibraryItem[]>([]);
+  const [cloudLinks, setCloudLinks] = useState<SharedCloudLink[]>([]);
+  const [activeLibraryId, setActiveLibraryId] = useState<string | null>(null);
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const [autoSaveEnabled, setAutoSaveEnabledState] = useState<boolean>(() => getAutoSaveEnabled());
+  const [autoSaving, setAutoSaving] = useState(false);
   const [gifExportClipId, setGifExportClipId] = useState<string | null>(null);
   const [slicerFile, setSlicerFile] = useState<File | null>(null);
+  const [slicerDefaultAddChar, setSlicerDefaultAddChar] = useState(false);
   const [loadingCloud, setLoadingCloud] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [globalDrag, setGlobalDrag] = useState(false);
@@ -209,6 +295,7 @@ export const App: React.FC = () => {
           future: [],
         };
       });
+      setHasUnsavedChanges(true);
     },
     []
   );
@@ -241,11 +328,328 @@ export const App: React.FC = () => {
     showToast('Redone');
   }, [showToast]);
 
-  // Global Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y shortcuts (and block Ctrl+S in locked client view)
+  const refreshLibrary = useCallback(async () => {
+    if (lockedClientMode) return;
+    try {
+      const [items, links] = await Promise.all([listLibraryItems(), listSharedCloudLinks()]);
+      setLibraryItems(items);
+      setCloudLinks(links);
+    } catch {
+      // Ignore if IndexedDB is unavailable in private browsing
+    }
+  }, [lockedClientMode]);
+
+  useEffect(() => {
+    void refreshLibrary();
+  }, [refreshLibrary]);
+
+  // Auto-restore last opened project on reload (Studio mode only)
+  useEffect(() => {
+    if (lockedClientMode) return;
+    const lastId = getLastOpenedProjectId();
+    if (!lastId) return;
+
+    let cancelled = false;
+    const restoreLast = async () => {
+      try {
+        const rec = await getLibraryRecord(lastId);
+        if (!rec || cancelled) return;
+        const hydrated = await deserializeShowcaseBundle(rec.bundle);
+        if (cancelled) return;
+        setHistory({
+          past: [],
+          present: {
+            projectName: hydrated.projectName,
+            characters: hydrated.characters,
+            activeCharacterId: hydrated.activeCharacterId,
+          },
+          future: [],
+        });
+        setSettings((prev) => ({
+          ...prev,
+          ...hydrated.settings,
+          clientMode: false,
+        }));
+        setActiveLibraryId(rec.id);
+        setHasUnsavedChanges(false);
+      } catch {
+        setLastOpenedProjectId(null);
+      }
+    };
+    void restoreLast();
+    return () => {
+      cancelled = true;
+    };
+  }, [lockedClientMode]);
+
+  const handleToggleAutoSave = useCallback((enabled: boolean) => {
+    setAutoSaveEnabledState(enabled);
+    setAutoSaveEnabled(enabled);
+  }, []);
+
+  const handleSaveToLibrary = useCallback(
+    async (asNewCopy = false, silent = false) => {
+      if (!asset || lockedClientMode) return;
+      try {
+        if (silent) setAutoSaving(true);
+        const baseName = projectName.trim() || asset.name;
+        const saved = await saveProjectToLibrary({
+          id: asNewCopy ? undefined : activeLibraryId ?? undefined,
+          name: asNewCopy ? `${baseName} Copy` : baseName,
+          asset,
+          sets,
+          activeSetId: activeSet.id,
+          characters,
+          activeCharacterId: activeCharacter?.id,
+          settings,
+        });
+        setActiveLibraryId(saved.id);
+        setLastOpenedProjectId(saved.id);
+        setHasUnsavedChanges(false);
+        await refreshLibrary();
+        if (!silent) {
+          showToast(asNewCopy ? `Saved copy "${saved.name}"` : `Saved "${saved.name}" to Library`);
+        }
+      } catch (err) {
+        if (!silent) {
+          setErrorMsg(err instanceof Error ? err.message : 'Failed to save to local library.');
+        }
+      } finally {
+        if (silent) setAutoSaving(false);
+      }
+    },
+    [
+      asset,
+      projectName,
+      lockedClientMode,
+      activeLibraryId,
+      sets,
+      activeSet.id,
+      characters,
+      activeCharacter?.id,
+      settings,
+      refreshLibrary,
+      showToast,
+    ]
+  );
+
+  // Debounced auto-save (~1.2s after any change) so reloading never loses work
+  useEffect(() => {
+    if (lockedClientMode || !autoSaveEnabled || !asset || !hasUnsavedChanges) return;
+    const timer = window.setTimeout(() => {
+      void handleSaveToLibrary(false, true);
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [lockedClientMode, autoSaveEnabled, asset, hasUnsavedChanges, handleSaveToLibrary]);
+
+  const handleNewBlankProject = useCallback(() => {
+    setHistory({
+      past: [],
+      present: INITIAL_PROJECT,
+      future: [],
+    });
+    setActiveLibraryId(null);
+    setLastOpenedProjectId(null);
+    setHasUnsavedChanges(false);
+    setPreviewClipId(null);
+    setErrorMsg(null);
+    setLibraryOpen(false);
+    showToast('Started new blank canvas');
+  }, [showToast]);
+
+  const handleLoadFromLibrary = useCallback(
+    async (id: string) => {
+      try {
+        const rec = await getLibraryRecord(id);
+        if (!rec) {
+          showToast('Saved project not found');
+          return;
+        }
+        const hydrated = await deserializeShowcaseBundle(rec.bundle);
+        setHistory({
+          past: [],
+          present: {
+            projectName: hydrated.projectName,
+            characters: hydrated.characters,
+            activeCharacterId: hydrated.activeCharacterId,
+          },
+          future: [],
+        });
+        setSettings((prev) => ({
+          ...prev,
+          ...hydrated.settings,
+          clientMode: false,
+        }));
+        setActiveLibraryId(rec.id);
+        setLastOpenedProjectId(rec.id);
+        setHasUnsavedChanges(false);
+        setPreviewClipId(null);
+        setErrorMsg(null);
+        setLibraryOpen(false);
+        showToast(`Loaded "${rec.name}"`);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to load saved project.');
+      }
+    },
+    [showToast]
+  );
+
+  const handleRenameLibrary = useCallback(
+    async (id: string, name: string) => {
+      const updated = await renameLibraryProject(id, name);
+      if (!updated) return;
+      if (activeLibraryId === id) {
+        setHistory((h) => ({
+          ...h,
+          present: {
+            ...h.present,
+            projectName: updated.name,
+            characters:
+              h.present.characters.length === 1
+                ? h.present.characters.map((ch) => ({
+                    ...ch,
+                    name: updated.name,
+                    asset: { ...ch.asset, name: updated.name },
+                  }))
+                : h.present.characters,
+          },
+        }));
+      }
+      await refreshLibrary();
+      showToast(`Renamed to "${updated.name}"`);
+    },
+    [activeLibraryId, refreshLibrary, showToast]
+  );
+
+  const handleDuplicateLibrary = useCallback(
+    async (id: string) => {
+      const copy = await duplicateLibraryProject(id);
+      if (copy) {
+        await refreshLibrary();
+        showToast(`Duplicated "${copy.name}"`);
+      }
+    },
+    [refreshLibrary, showToast]
+  );
+
+  const handleDeleteLibrary = useCallback(
+    async (id: string) => {
+      await deleteLibraryProject(id);
+      if (activeLibraryId === id) {
+        setActiveLibraryId(null);
+        setLastOpenedProjectId(null);
+        setHasUnsavedChanges(true);
+      }
+      await refreshLibrary();
+      showToast('Deleted from Library');
+    },
+    [activeLibraryId, refreshLibrary, showToast]
+  );
+
+  const handleDeleteSelectedLibrary = useCallback(
+    async (ids: string[]) => {
+      if (ids.length === 0) return;
+      await deleteLibraryProjects(ids);
+      if (activeLibraryId && ids.includes(activeLibraryId)) {
+        setActiveLibraryId(null);
+        setLastOpenedProjectId(null);
+        setHasUnsavedChanges(true);
+      }
+      await refreshLibrary();
+      showToast(`Deleted ${ids.length} ${ids.length === 1 ? 'sprite' : 'sprites'}`);
+    },
+    [activeLibraryId, refreshLibrary, showToast]
+  );
+
+  const handleCloudLinkCreated = useCallback(
+    async (link: SharedCloudLink) => {
+      try {
+        await saveSharedCloudLink(link);
+        await refreshLibrary();
+      } catch {
+        // Non-fatal
+      }
+    },
+    [refreshLibrary]
+  );
+
+  const handleDeleteCloudLink = useCallback(
+    async (link: SharedCloudLink) => {
+      try {
+        const res = await fetch(`/api/showcase?id=${encodeURIComponent(link.id)}`, {
+          method: 'DELETE',
+          headers: { 'x-delete-token': link.deleteToken },
+        });
+        if (!res.ok && res.status !== 404) {
+          const data = (await res.json().catch(() => null)) as { error?: string } | null;
+          throw new Error(data?.error || 'Failed to revoke cloud link.');
+        }
+        await removeSharedCloudLinkRecord(link.id);
+        await refreshLibrary();
+        showToast('Cloud link deleted');
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to delete cloud link.');
+      }
+    },
+    [refreshLibrary, showToast]
+  );
+
+  const handleExportSingleLibrary = useCallback(async (id: string) => {
+    const rec = await getLibraryRecord(id);
+    if (!rec) return;
+    const slug =
+      rec.name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || 'sprite';
+    const blob = new Blob([JSON.stringify(rec.bundle, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${slug}.showcase.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }, []);
+
+  const handleExportAllLibrary = useCallback(async () => {
+    const records = await exportAllLibraryProjects();
+    if (records.length === 0) return;
+    const payload = {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      projects: records,
+    };
+    const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `spritewalk-library-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    showToast(`Exported ${records.length} projects`);
+  }, [showToast]);
+
+  const handleImportLibraryBackup = useCallback(
+    async (records: SavedLibraryRecord[]) => {
+      const count = await importLibraryRecords(records);
+      await refreshLibrary();
+      showToast(`Imported ${count} ${count === 1 ? 'project' : 'projects'}`);
+    },
+    [refreshLibrary, showToast]
+  );
+
+  // Global Ctrl+S / Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y shortcuts (and block Ctrl+S in locked client view)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (lockedClientMode && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
+        if (!lockedClientMode && asset) {
+          void handleSaveToLibrary(false);
+        }
         return;
       }
       if (lockedClientMode) return;
@@ -268,7 +672,15 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [lockedClientMode, history.past.length, history.future.length, handleUndo, handleRedo]);
+  }, [
+    lockedClientMode,
+    asset,
+    handleSaveToLibrary,
+    history.past.length,
+    history.future.length,
+    handleUndo,
+    handleRedo,
+  ]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -295,9 +707,9 @@ export const App: React.FC = () => {
           setHistory({
             past: [],
             present: {
-              asset: hydrated.asset,
-              sets: hydrated.sets,
-              activeSetId: hydrated.activeSetId,
+              projectName: hydrated.projectName,
+              characters: hydrated.characters,
+              activeCharacterId: hydrated.activeCharacterId,
             },
             future: [],
           });
@@ -316,9 +728,9 @@ export const App: React.FC = () => {
           setHistory({
             past: [],
             present: {
-              asset: hydrated.asset,
-              sets: hydrated.sets,
-              activeSetId: hydrated.activeSetId,
+              projectName: hydrated.projectName,
+              characters: hydrated.characters,
+              activeCharacterId: hydrated.activeCharacterId,
             },
             future: [],
           });
@@ -338,9 +750,9 @@ export const App: React.FC = () => {
           setHistory({
             past: [],
             present: {
-              asset: hydrated.asset,
-              sets: hydrated.sets,
-              activeSetId: hydrated.activeSetId,
+              projectName: hydrated.projectName,
+              characters: hydrated.characters,
+              activeCharacterId: hydrated.activeCharacterId,
             },
             future: [],
           });
@@ -366,31 +778,76 @@ export const App: React.FC = () => {
   }, []);
 
   const applyLoadedAsset = useCallback(
-    (loaded: CharacterAsset, keepMode?: boolean) => {
-      const inferred = inferAnimationMapping(loaded.clips);
-      const firstSet: AnimationSet = {
-        id: `set-${Date.now()}`,
-        name: 'Default',
-        mapping: inferred.mapping,
+    (
+      loaded: CharacterAsset,
+      options?: { keepMode?: boolean; addAsCharacter?: boolean }
+    ) => {
+      const normalizedAsset: CharacterAsset = {
+        ...loaded,
+        clips: applyDefaultClipActiveFrames(loaded.clips),
       };
-      commitProject(() => ({
-        asset: loaded,
-        sets: [firstSet],
-        activeSetId: firstSet.id,
-      }));
+      const inferred = inferAnimationSets(normalizedAsset.clips);
+      const newSlot: CharacterSlot = {
+        id: nextCharacterId(normalizedAsset.name),
+        name: normalizedAsset.name,
+        asset: normalizedAsset,
+        sets: inferred.sets,
+        activeSetId: inferred.sets[0].id,
+      };
+
+      if (options?.addAsCharacter) {
+        commitProject((prev) => {
+          if (prev.characters.length === 0) {
+            return {
+              projectName: newSlot.name,
+              characters: [newSlot],
+              activeCharacterId: newSlot.id,
+            };
+          }
+          const nextChars = [...prev.characters, newSlot];
+          const nextName =
+            prev.characters.length === 1 && prev.projectName === prev.characters[0].name
+              ? `${prev.characters[0].name} & ${newSlot.name}`
+              : prev.projectName || `${prev.characters[0].name} Pack`;
+          return {
+            projectName: nextName,
+            characters: nextChars,
+            activeCharacterId: newSlot.id,
+          };
+        });
+        setPreviewClipId(null);
+        setErrorMsg(null);
+        showToast(`Added character "${newSlot.name}"`);
+        return;
+      }
+
+      commitProject((prev) => {
+        if (prev.characters.length > 1) {
+          // Replace only the currently active character inside a multi-character pack
+          return updateActiveCharacter(prev, () => newSlot);
+        }
+        return {
+          projectName: newSlot.name,
+          characters: [newSlot],
+          activeCharacterId: newSlot.id,
+        };
+      });
+      if (characters.length <= 1) {
+        setActiveLibraryId(null);
+      }
       setPreviewClipId(null);
       setErrorMsg(null);
       setSettings((prev) => ({
         ...prev,
-        mode: keepMode ? prev.mode : inferred.suggestedMode,
-        zoom: recommendZoom(loaded.frameWidth, loaded.frameHeight),
+        mode: options?.keepMode ? prev.mode : inferred.suggestedMode,
+        zoom: recommendZoom(normalizedAsset.frameWidth, normalizedAsset.frameHeight),
       }));
     },
-    [commitProject]
+    [characters.length, commitProject, showToast]
   );
 
   const handleImportFiles = useCallback(
-    async (fileInput: FileList | File[]) => {
+    async (fileInput: FileList | File[], addAsCharacter = false) => {
       const files = Array.from(fileInput);
       if (files.length === 0) return;
       setErrorMsg(null);
@@ -402,9 +859,9 @@ export const App: React.FC = () => {
           const bundle = JSON.parse(text) as SerializedShowcaseBundle;
           const hydrated = await deserializeShowcaseBundle(bundle);
           commitProject(() => ({
-            asset: hydrated.asset,
-            sets: hydrated.sets,
-            activeSetId: hydrated.activeSetId,
+            projectName: hydrated.projectName,
+            characters: hydrated.characters,
+            activeCharacterId: hydrated.activeCharacterId,
           }));
           setPreviewClipId(null);
           setSettings((prev) => ({ ...prev, ...hydrated.settings }));
@@ -419,42 +876,68 @@ export const App: React.FC = () => {
             parsedAssets.push(parseAsepriteBuffer(buf, aseFile.name));
           }
           if (parsedAssets.length === 1) {
-            applyLoadedAsset(parsedAssets[0]);
+            applyLoadedAsset(parsedAssets[0], { addAsCharacter });
           } else {
             const maxW = Math.max(...parsedAssets.map((a) => a.frameWidth));
             const maxH = Math.max(...parsedAssets.map((a) => a.frameHeight));
-            const mergedClips = parsedAssets.flatMap((a) =>
-              a.clips.map((clip) => ({
-                ...clip,
-                frames: clip.frames.map((frame) => {
-                  if (frame.width === maxW && frame.height === maxH) return frame;
-                  const c = document.createElement('canvas');
-                  c.width = maxW;
-                  c.height = maxH;
-                  const ctx = c.getContext('2d');
-                  if (ctx) {
-                    ctx.imageSmoothingEnabled = false;
-                    ctx.drawImage(
-                      frame.canvas,
-                      Math.floor((maxW - frame.width) / 2),
-                      maxH - frame.height
-                    );
-                  }
-                  return { ...frame, canvas: c, width: maxW, height: maxH };
-                }),
-              }))
+            // Compute distinguishing semantic tokens per file (excluding words shared by all files
+            // and excluding generic action/direction tokens) so dropping "char_healthy.aseprite" +
+            // "char_sick.aseprite" ALWAYS preserves "healthy" and "sick" on colliding tags!
+            const rawTagNames = parsedAssets.flatMap((a) => a.clips.map((c) => c.name.toLowerCase()));
+            const hasDuplicateTagNames = new Set(rawTagNames).size < rawTagNames.length;
+            const fileSemanticLists = parsedAssets.map((a) => extractSemanticGroupTokens(a.name));
+            const sharedTokens = new Set(
+              (fileSemanticLists[0] ?? []).filter((tok) =>
+                fileSemanticLists.every((list) => list.includes(tok))
+              )
             );
-            applyLoadedAsset({
-              name:
-                parsedAssets[0].name.replace(
-                  /[_-]?(idle|walk|run|down|up|left|right|side).*$/i,
-                  ''
-                ) || 'Aseprite Character',
-              sourceType: 'aseprite',
-              frameWidth: maxW,
-              frameHeight: maxH,
-              clips: mergedClips,
+            const mergedClips = parsedAssets.flatMap((a, fileIdx) => {
+              const uniqueTokens = fileSemanticLists[fileIdx].filter((t) => !sharedTokens.has(t));
+              const prefixLabel = uniqueTokens.length > 0 ? uniqueTokens.join('_') : a.name;
+              return a.clips.map((clip) => {
+                const clipGroupSet = new Set(extractSemanticGroupTokens(clip.name));
+                const alreadyDistinguished =
+                  uniqueTokens.length > 0 && uniqueTokens.every((t) => clipGroupSet.has(t));
+                const resolvedName =
+                  hasDuplicateTagNames && !alreadyDistinguished
+                    ? `${prefixLabel}_${clip.name}`
+                    : clip.name;
+                return {
+                  ...clip,
+                  name: resolvedName,
+                  frames: clip.frames.map((frame) => {
+                    if (frame.width === maxW && frame.height === maxH) return frame;
+                    const c = document.createElement('canvas');
+                    c.width = maxW;
+                    c.height = maxH;
+                    const ctx = c.getContext('2d');
+                    if (ctx) {
+                      ctx.imageSmoothingEnabled = false;
+                      ctx.drawImage(
+                        frame.canvas,
+                        Math.floor((maxW - frame.width) / 2),
+                        maxH - frame.height
+                      );
+                    }
+                    return { ...frame, canvas: c, width: maxW, height: maxH };
+                  }),
+                };
+              });
             });
+            applyLoadedAsset(
+              {
+                name:
+                  parsedAssets[0].name.replace(
+                    /[_-]?(idle|walk|run|down|up|left|right|side).*$/i,
+                    ''
+                  ) || 'Aseprite Character',
+                sourceType: 'aseprite',
+                frameWidth: maxW,
+                frameHeight: maxH,
+                clips: mergedClips,
+              },
+              { addAsCharacter }
+            );
           }
           return;
         }
@@ -463,7 +946,7 @@ export const App: React.FC = () => {
         const pngFiles = files.filter((f) => /\.(png|webp|gif)$/i.test(f.name));
         if (jsonFile && pngFiles.length >= 1) {
           const loaded = await loadAsepriteSpriteSheet(pngFiles[0], jsonFile);
-          applyLoadedAsset(loaded);
+          applyLoadedAsset(loaded, { addAsCharacter });
           return;
         }
 
@@ -483,6 +966,7 @@ export const App: React.FC = () => {
             im.src = u;
           });
           if (dims.w >= dims.h * 1.6 || dims.w >= 96) {
+            setSlicerDefaultAddChar(addAsCharacter);
             setSlicerFile(singlePng);
             return;
           }
@@ -490,7 +974,7 @@ export const App: React.FC = () => {
 
         if (pngFiles.length > 0) {
           const loaded = await loadPngSequenceFiles(pngFiles, 110);
-          applyLoadedAsset(loaded);
+          applyLoadedAsset(loaded, { addAsCharacter });
           return;
         }
 
@@ -504,61 +988,220 @@ export const App: React.FC = () => {
     [applyLoadedAsset, commitProject]
   );
 
+  const handleAddCharacterFiles = useCallback(
+    (fileInput: FileList | File[]) => {
+      void handleImportFiles(fileInput, true);
+    },
+    [handleImportFiles]
+  );
+
+  const handleSelectCharacter = useCallback(
+    (charId: string) => {
+      setPreviewClipId(null);
+      commitProject((prev) => ({ ...prev, activeCharacterId: charId }), false);
+    },
+    [commitProject]
+  );
+
+  const handleRenameCharacter = useCallback(
+    (charId: string, name: string) => {
+      commitProject(
+        (prev) => {
+          const nextChars = prev.characters.map((ch) =>
+            ch.id === charId ? { ...ch, name, asset: { ...ch.asset, name } } : ch
+          );
+          return {
+            ...prev,
+            projectName: nextChars.length === 1 ? name : prev.projectName,
+            characters: nextChars,
+          };
+        },
+        false
+      );
+    },
+    [commitProject]
+  );
+
+  const handleDeleteCharacter = useCallback(
+    (charId: string) => {
+      commitProject((prev) => {
+        if (prev.characters.length <= 1) return prev;
+        const idx = prev.characters.findIndex((c) => c.id === charId);
+        const nextChars = prev.characters.filter((c) => c.id !== charId);
+        const nextActiveId =
+          prev.activeCharacterId === charId
+            ? (nextChars[Math.max(0, idx - 1)]?.id ?? nextChars[0]?.id ?? null)
+            : prev.activeCharacterId;
+        return {
+          ...prev,
+          projectName: nextChars.length === 1 ? nextChars[0].name : prev.projectName,
+          characters: nextChars,
+          activeCharacterId: nextActiveId,
+        };
+      });
+      setPreviewClipId(null);
+      showToast('Character removed · Ctrl+Z to undo');
+    },
+    [commitProject, showToast]
+  );
+
+  const handleReorderCharacters = useCallback(
+    (fromIndex: number, toIndex: number) => {
+      commitProject((prev) => {
+        if (
+          fromIndex === toIndex ||
+          fromIndex < 0 ||
+          toIndex < 0 ||
+          fromIndex >= prev.characters.length ||
+          toIndex >= prev.characters.length
+        ) {
+          return prev;
+        }
+        const nextChars = [...prev.characters];
+        const [moved] = nextChars.splice(fromIndex, 1);
+        nextChars.splice(toIndex, 0, moved);
+        return {
+          ...prev,
+          characters: nextChars,
+        };
+      });
+    },
+    [commitProject]
+  );
+
   const appendClipsToAsset = useCallback(
-    (incomingClips: CharacterAsset['clips'], incomingW: number, incomingH: number, fallbackName?: string) => {
+    (
+      incomingClips: CharacterAsset['clips'],
+      incomingW: number,
+      incomingH: number,
+      fallbackName?: string,
+      incomingSetHint?: string
+    ) => {
+      const normalizedIncoming = applyDefaultClipActiveFrames(incomingClips);
       if (!asset) {
         applyLoadedAsset({
-          name: fallbackName || incomingClips[0]?.name || 'Character',
+          name: fallbackName || normalizedIncoming[0]?.name || 'Character',
           sourceType: 'png-sequence',
           frameWidth: incomingW,
           frameHeight: incomingH,
-          clips: incomingClips,
+          clips: normalizedIncoming,
         });
         return;
       }
 
-      commitProject((prev) => {
-        if (!prev.asset) return prev;
-        const nextW = Math.max(prev.asset.frameWidth, incomingW);
-        const nextH = Math.max(prev.asset.frameHeight, incomingH);
-        const nextClips = [...prev.asset.clips, ...incomingClips];
-        const inferred = inferAnimationMapping(nextClips);
+      let createdSetName: string | null = null;
 
-        const nextSets = prev.sets.map((s) => {
-          if (s.id !== prev.activeSetId) return s;
-          const m = s.mapping;
+      commitProject((prev) =>
+        updateActiveCharacter(prev, (ch) => {
+          const nextW = Math.max(ch.asset.frameWidth, incomingW);
+          const nextH = Math.max(ch.asset.frameHeight, incomingH);
+          const nextClips = [...ch.asset.clips, ...normalizedIncoming];
+          const active = ch.sets.find((s) => s.id === ch.activeSetId) ?? ch.sets[0];
+          const activeAlreadyPopulated = active ? isMappingPopulated(active.mapping) : false;
+
+          // Detect if the appended clips represent a distinct new group (e.g. appending sick.aseprite
+          // onto an already-mapped Healthy/Default character). Never mix them into the existing set!
+          const incomingTokens = new Set([
+            ...(incomingSetHint ? extractSemanticGroupTokens(incomingSetHint) : []),
+            ...normalizedIncoming.flatMap((c) => extractSemanticGroupTokens(c.name)),
+          ]);
+          const activeTokens = new Set(active ? extractSemanticGroupTokens(active.name) : []);
+          const existingSetTokens = new Set(
+            ch.sets.flatMap((s) => extractSemanticGroupTokens(s.name))
+          );
+          const incomingHasDistinctGroup =
+            activeAlreadyPopulated &&
+            normalizedIncoming.length >= 2 &&
+            incomingTokens.size > 0 &&
+            !Array.from(incomingTokens).some((t) => activeTokens.has(t)) &&
+            !Array.from(incomingTokens).some((t) => existingSetTokens.has(t));
+
+          if (incomingHasDistinctGroup) {
+            const hintToken =
+              (incomingSetHint ? extractSemanticGroupTokens(incomingSetHint)[0] : undefined) ??
+              Array.from(incomingTokens)[0];
+            const setName = hintToken
+              ? hintToken.charAt(0).toUpperCase() + hintToken.slice(1)
+              : `Set ${ch.sets.length + 1}`;
+            const newInferred = inferAnimationMapping(normalizedIncoming, setName);
+            const newSet: AnimationSet = {
+              id: nextAnimationSetId(hintToken || 'appended'),
+              name: setName,
+              mapping: newInferred.mapping,
+            };
+            createdSetName = setName;
+            return {
+              ...ch,
+              asset: {
+                ...ch.asset,
+                frameWidth: nextW,
+                frameHeight: nextH,
+                clips: nextClips,
+              },
+              sets: [...ch.sets, newSet],
+              activeSetId: newSet.id,
+            };
+          }
+
+          // Otherwise only fill empty slots in the active set from the incoming clips themselves
+          const activeHint = active?.name;
+          const activeHintTokens = activeHint ? extractSemanticGroupTokens(activeHint) : [];
+          const matchingIncoming =
+            activeHintTokens.length > 0
+              ? normalizedIncoming.filter((c) => {
+                  const ct = new Set(extractSemanticGroupTokens(c.name));
+                  return activeHintTokens.some((t) => ct.has(t));
+                })
+              : normalizedIncoming;
+
+          const inferred =
+            matchingIncoming.length > 0
+              ? inferAnimationMapping(matchingIncoming, activeHint)
+              : null;
+
+          const nextSets = ch.sets.map((s) => {
+            if (s.id !== active?.id || !inferred) return s;
+            const m = s.mapping;
+            return {
+              ...s,
+              mapping: {
+                ...m,
+                idle: m.idle ?? inferred.mapping.idle,
+                walk: m.walk ?? inferred.mapping.walk,
+                idleDown: m.idleDown ?? inferred.mapping.idleDown,
+                idleUp: m.idleUp ?? inferred.mapping.idleUp,
+                idleLeft: m.idleLeft ?? inferred.mapping.idleLeft,
+                idleRight: m.idleRight ?? inferred.mapping.idleRight,
+                walkDown: m.walkDown ?? inferred.mapping.walkDown,
+                walkUp: m.walkUp ?? inferred.mapping.walkUp,
+                walkLeft: m.walkLeft ?? inferred.mapping.walkLeft,
+                walkRight: m.walkRight ?? inferred.mapping.walkRight,
+                slotFrameLimit: {
+                  ...(inferred.mapping.slotFrameLimit ?? {}),
+                  ...(m.slotFrameLimit ?? {}),
+                },
+              },
+            };
+          });
+
           return {
-            ...s,
-            mapping: {
-              ...inferred.mapping,
-              ...m,
-              idle: m.idle ?? inferred.mapping.idle,
-              walk: m.walk ?? inferred.mapping.walk,
-              idleDown: m.idleDown ?? inferred.mapping.idleDown,
-              idleUp: m.idleUp ?? inferred.mapping.idleUp,
-              idleLeft: m.idleLeft ?? inferred.mapping.idleLeft,
-              idleRight: m.idleRight ?? inferred.mapping.idleRight,
-              walkDown: m.walkDown ?? inferred.mapping.walkDown,
-              walkUp: m.walkUp ?? inferred.mapping.walkUp,
-              walkLeft: m.walkLeft ?? inferred.mapping.walkLeft,
-              walkRight: m.walkRight ?? inferred.mapping.walkRight,
+            ...ch,
+            asset: {
+              ...ch.asset,
+              frameWidth: nextW,
+              frameHeight: nextH,
+              clips: nextClips,
             },
+            sets: nextSets,
           };
-        });
+        })
+      );
 
-        return {
-          ...prev,
-          asset: {
-            ...prev.asset,
-            frameWidth: nextW,
-            frameHeight: nextH,
-            clips: nextClips,
-          },
-          sets: nextSets,
-        };
-      });
+      if (createdSetName) {
+        showToast(`Created separate "${createdSetName}" set`);
+      }
     },
-    [asset, applyLoadedAsset, commitProject]
+    [asset, applyLoadedAsset, commitProject, showToast]
   );
 
   const handleAddClipFiles = useCallback(
@@ -569,19 +1212,34 @@ export const App: React.FC = () => {
       try {
         const aseFiles = files.filter((f) => /\.(aseprite|ase)$/i.test(f.name));
         if (aseFiles.length > 0) {
-          const addedClips: CharacterAsset['clips'] = [];
-          let maxW = asset?.frameWidth ?? 0;
-          let maxH = asset?.frameHeight ?? 0;
-          let firstName = '';
+          if (!asset && aseFiles.length > 1) {
+            await handleImportFiles(aseFiles);
+            return;
+          }
+          const seenNames = new Set((asset?.clips ?? []).map((c) => c.name.toLowerCase()));
           for (const aseFile of aseFiles) {
             const buf = await aseFile.arrayBuffer();
             const parsed = parseAsepriteBuffer(buf, aseFile.name);
-            if (!firstName) firstName = parsed.name;
-            maxW = Math.max(maxW, parsed.frameWidth);
-            maxH = Math.max(maxH, parsed.frameHeight);
-            addedClips.push(...parsed.clips);
+            const fileSemantic = extractSemanticGroupTokens(parsed.name);
+            const hasCollision = parsed.clips.some((c) => seenNames.has(c.name.toLowerCase()));
+            const disambiguated = parsed.clips.map((clip) => {
+              const clipSemantic = new Set(extractSemanticGroupTokens(clip.name));
+              const missingFileToken =
+                fileSemantic.length > 0 && !fileSemantic.every((t) => clipSemantic.has(t));
+              const needsPrefix =
+                seenNames.has(clip.name.toLowerCase()) || (hasCollision && missingFileToken);
+              const nextName = needsPrefix ? `${parsed.name}_${clip.name}` : clip.name;
+              seenNames.add(nextName.toLowerCase());
+              return nextName !== clip.name ? { ...clip, name: nextName } : clip;
+            });
+            appendClipsToAsset(
+              disambiguated,
+              parsed.frameWidth,
+              parsed.frameHeight,
+              parsed.name,
+              parsed.name
+            );
           }
-          appendClipsToAsset(addedClips, maxW, maxH, firstName);
           return;
         }
 
@@ -602,16 +1260,19 @@ export const App: React.FC = () => {
         setErrorMsg(err instanceof Error ? err.message : 'Failed to append clip.');
       }
     },
-    [asset, appendClipsToAsset]
+    [asset, appendClipsToAsset, handleImportFiles]
   );
 
   const handleApplySlicedSheet = useCallback(
-    (sliced: CharacterAsset, append: boolean) => {
-      if (append && asset) {
+    (sliced: CharacterAsset, action: 'replace' | 'append' | 'add-character') => {
+      if (action === 'append' && asset) {
         appendClipsToAsset(sliced.clips, sliced.frameWidth, sliced.frameHeight, sliced.name);
+      } else if (action === 'add-character') {
+        applyLoadedAsset(sliced, { addAsCharacter: true });
       } else {
         applyLoadedAsset(sliced);
       }
+      setSlicerDefaultAddChar(false);
     },
     [asset, appendClipsToAsset, applyLoadedAsset]
   );
@@ -632,26 +1293,23 @@ export const App: React.FC = () => {
 
   const handleDeleteClip = useCallback(
     (clipId: string) => {
-      commitProject((prev) => {
-        if (!prev.asset) return prev;
-        const nextClips = prev.asset.clips.filter((c) => c.id !== clipId);
-        const nextSets = prev.sets.map((s) => ({
-          ...s,
-          mapping: cleanMappingClipRefs(s.mapping, clipId),
-        }));
-        if (nextClips.length === 0) {
+      commitProject((prev) =>
+        updateActiveCharacter(prev, (ch) => {
+          const nextClips = ch.asset.clips.filter((c) => c.id !== clipId);
+          const nextSets = ch.sets.map((s) => ({
+            ...s,
+            mapping: cleanMappingClipRefs(s.mapping, clipId),
+          }));
+          if (nextClips.length === 0) {
+            return null;
+          }
           return {
-            asset: null,
+            ...ch,
+            asset: { ...ch.asset, clips: nextClips },
             sets: nextSets,
-            activeSetId: prev.activeSetId,
           };
-        }
-        return {
-          ...prev,
-          asset: { ...prev.asset, clips: nextClips },
-          sets: nextSets,
-        };
-      });
+        })
+      );
       if (previewClipId === clipId) setPreviewClipId(null);
       showToast('Clip deleted · Ctrl+Z to undo');
     },
@@ -661,33 +1319,31 @@ export const App: React.FC = () => {
   const handleUpdateClipDuration = useCallback(
     (clipId: string, durationMs: number) => {
       const clamped = Math.max(0, Math.min(10000, Math.round(durationMs)));
-      commitProject((prev) => {
-        if (!prev.asset) return prev;
-        return {
-          ...prev,
+      commitProject((prev) =>
+        updateActiveCharacter(prev, (ch) => ({
+          ...ch,
           asset: {
-            ...prev.asset,
-            clips: prev.asset.clips.map((c) =>
+            ...ch.asset,
+            clips: ch.asset.clips.map((c) =>
               c.id === clipId
                 ? { ...c, frames: c.frames.map((f) => ({ ...f, duration: clamped })) }
                 : c
             ),
           },
-        };
-      });
+        }))
+      );
     },
     [commitProject]
   );
 
   const handleUpdateClipActiveFrames = useCallback(
     (clipId: string, activeFrames: number | undefined) => {
-      commitProject((prev) => {
-        if (!prev.asset) return prev;
-        return {
-          ...prev,
+      commitProject((prev) =>
+        updateActiveCharacter(prev, (ch) => ({
+          ...ch,
           asset: {
-            ...prev.asset,
-            clips: prev.asset.clips.map((c) => {
+            ...ch.asset,
+            clips: ch.asset.clips.map((c) => {
               if (c.id !== clipId) return c;
               const normalized =
                 activeFrames === undefined || activeFrames >= c.frames.length
@@ -696,8 +1352,8 @@ export const App: React.FC = () => {
               return { ...c, activeFrames: normalized };
             }),
           },
-        };
-      });
+        }))
+      );
     },
     [commitProject]
   );
@@ -730,31 +1386,32 @@ export const App: React.FC = () => {
       }
 
       const newClip = {
-        id: `flip-${Date.now()}-${newName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
+        id: `flip-${Date.now()}-${Math.random().toString(36).slice(2, 6)}-${newName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
         name: newName,
         frames: flippedFrames,
         loopDirection: source.loopDirection,
       };
 
-      commitProject((prev) => {
-        if (!prev.asset) return prev;
-        const nextSets = prev.sets.map((s) => {
-          if (s.id !== prev.activeSetId) return s;
-          const m = { ...s.mapping };
-          if (m.walkRight === clipId && !m.walkLeft) m.walkLeft = newClip.id;
-          else if (m.walkLeft === clipId && !m.walkRight) m.walkRight = newClip.id;
-          if (m.idleRight === clipId && !m.idleLeft) m.idleLeft = newClip.id;
-          else if (m.idleLeft === clipId && !m.idleRight) m.idleRight = newClip.id;
-          if (m.runRight === clipId && !m.runLeft) m.runLeft = newClip.id;
-          else if (m.runLeft === clipId && !m.runRight) m.runRight = newClip.id;
-          return { ...s, mapping: m };
-        });
-        return {
-          ...prev,
-          asset: { ...prev.asset, clips: [...prev.asset.clips, newClip] },
-          sets: nextSets,
-        };
-      });
+      commitProject((prev) =>
+        updateActiveCharacter(prev, (ch) => {
+          const nextSets = ch.sets.map((s) => {
+            if (s.id !== ch.activeSetId) return s;
+            const m = { ...s.mapping };
+            if (m.walkRight === clipId && !m.walkLeft) m.walkLeft = newClip.id;
+            else if (m.walkLeft === clipId && !m.walkRight) m.walkRight = newClip.id;
+            if (m.idleRight === clipId && !m.idleLeft) m.idleLeft = newClip.id;
+            else if (m.idleLeft === clipId && !m.idleRight) m.idleRight = newClip.id;
+            if (m.runRight === clipId && !m.runLeft) m.runLeft = newClip.id;
+            else if (m.runLeft === clipId && !m.runRight) m.runRight = newClip.id;
+            return { ...s, mapping: m };
+          });
+          return {
+            ...ch,
+            asset: { ...ch.asset, clips: [...ch.asset.clips, newClip] },
+            sets: nextSets,
+          };
+        })
+      );
     },
     [asset, commitProject]
   );
@@ -762,49 +1419,64 @@ export const App: React.FC = () => {
   // Mapping & Animation Sets handlers
   const handleMappingChange = useCallback(
     (nextMapping: AnimationMapping) => {
-      commitProject((prev) => ({
-        ...prev,
-        sets: prev.sets.map((s) => (s.id === prev.activeSetId ? { ...s, mapping: nextMapping } : s)),
-      }));
+      setPreviewClipId(null);
+      commitProject((prev) =>
+        updateActiveCharacter(prev, (ch) => {
+          const targetId = ch.sets.some((s) => s.id === ch.activeSetId)
+            ? ch.activeSetId
+            : ch.sets[0]?.id;
+          return {
+            ...ch,
+            sets: ch.sets.map((s) => (s.id === targetId ? { ...s, mapping: nextMapping } : s)),
+          };
+        })
+      );
     },
     [commitProject]
   );
 
   const handleSelectSet = useCallback(
     (setId: string) => {
-      commitProject((prev) => ({ ...prev, activeSetId: setId }), false);
+      setPreviewClipId(null);
+      commitProject(
+        (prev) => updateActiveCharacter(prev, (ch) => ({ ...ch, activeSetId: setId })),
+        false
+      );
     },
     [commitProject]
   );
 
   const handleCreateSet = useCallback(
     (duplicateCurrent = false) => {
-      commitProject((prev) => {
-        const current = prev.sets.find((s) => s.id === prev.activeSetId) ?? prev.sets[0];
-        const nextIdx = prev.sets.length + 1;
-        const baseMapping = duplicateCurrent
-          ? {
-              ...current.mapping,
-              flipSlots: { ...(current.mapping.flipSlots ?? {}) },
-              slotFrameLimit: { ...(current.mapping.slotFrameLimit ?? {}) },
-              groupDurationMs: { ...(current.mapping.groupDurationMs ?? {}) },
-              actions: current.mapping.actions.map((a) => ({ ...a })),
-            }
-          : createEmptyMapping({
-              autoFlipHorizontal: current.mapping.autoFlipHorizontal,
-              defaultFacing: current.mapping.defaultFacing,
-            });
-        const newSet: AnimationSet = {
-          id: `set-${Date.now()}`,
-          name: duplicateCurrent ? `${current.name} Copy` : `Set ${nextIdx}`,
-          mapping: baseMapping,
-        };
-        return {
-          ...prev,
-          sets: [...prev.sets, newSet],
-          activeSetId: newSet.id,
-        };
-      });
+      setPreviewClipId(null);
+      commitProject((prev) =>
+        updateActiveCharacter(prev, (ch) => {
+          const current = ch.sets.find((s) => s.id === ch.activeSetId) ?? ch.sets[0];
+          const nextIdx = ch.sets.length + 1;
+          const baseMapping = duplicateCurrent
+            ? {
+                ...current.mapping,
+                flipSlots: { ...(current.mapping.flipSlots ?? {}) },
+                slotFrameLimit: { ...(current.mapping.slotFrameLimit ?? {}) },
+                groupDurationMs: { ...(current.mapping.groupDurationMs ?? {}) },
+                actions: current.mapping.actions.map((a) => ({ ...a })),
+              }
+            : createEmptyMapping({
+                autoFlipHorizontal: current.mapping.autoFlipHorizontal,
+                defaultFacing: current.mapping.defaultFacing,
+              });
+          const newSet: AnimationSet = {
+            id: nextAnimationSetId(`set${nextIdx}`),
+            name: duplicateCurrent ? `${current.name} Copy` : `Set ${nextIdx}`,
+            mapping: baseMapping,
+          };
+          return {
+            ...ch,
+            sets: [...ch.sets, newSet],
+            activeSetId: newSet.id,
+          };
+        })
+      );
     },
     [commitProject]
   );
@@ -812,10 +1484,11 @@ export const App: React.FC = () => {
   const handleRenameSet = useCallback(
     (setId: string, name: string) => {
       commitProject(
-        (prev) => ({
-          ...prev,
-          sets: prev.sets.map((s) => (s.id === setId ? { ...s, name } : s)),
-        }),
+        (prev) =>
+          updateActiveCharacter(prev, (ch) => ({
+            ...ch,
+            sets: ch.sets.map((s) => (s.id === setId ? { ...s, name } : s)),
+          })),
         false
       );
     },
@@ -824,17 +1497,18 @@ export const App: React.FC = () => {
 
   const handleDeleteSet = useCallback(
     (setId: string) => {
-      commitProject((prev) => {
-        if (prev.sets.length <= 1) return prev;
-        const nextSets = prev.sets.filter((s) => s.id !== setId);
-        const nextActiveId =
-          prev.activeSetId === setId ? nextSets[0].id : prev.activeSetId;
-        return {
-          ...prev,
-          sets: nextSets,
-          activeSetId: nextActiveId,
-        };
-      });
+      commitProject((prev) =>
+        updateActiveCharacter(prev, (ch) => {
+          if (ch.sets.length <= 1) return ch;
+          const nextSets = ch.sets.filter((s) => s.id !== setId);
+          const nextActiveId = ch.activeSetId === setId ? nextSets[0].id : ch.activeSetId;
+          return {
+            ...ch,
+            sets: nextSets,
+            activeSetId: nextActiveId,
+          };
+        })
+      );
       showToast('Set deleted · Ctrl+Z to undo');
     },
     [commitProject, showToast]
@@ -842,6 +1516,17 @@ export const App: React.FC = () => {
 
   const updateSettings = useCallback((patch: Partial<ViewerSettings>) => {
     setSettings((prev) => ({ ...prev, ...patch }));
+    if (
+      patch.mode !== undefined ||
+      patch.zoom !== undefined ||
+      patch.moveSpeed !== undefined ||
+      patch.animSpeed !== undefined ||
+      patch.stage !== undefined ||
+      patch.allowDiagonal !== undefined ||
+      patch.enableJump !== undefined
+    ) {
+      setHasUnsavedChanges(true);
+    }
   }, []);
 
   const toggleTheme = () => {
@@ -864,6 +1549,7 @@ export const App: React.FC = () => {
       }}
       onDragOver={(e) => {
         if (settings.clientMode || lockedClientMode) return;
+        if (!Array.from(e.dataTransfer.types).includes('Files')) return;
         e.preventDefault();
         setGlobalDrag(true);
       }}
@@ -891,12 +1577,26 @@ export const App: React.FC = () => {
             </svg>
           </div>
           <div className="header-title-wrap">
-            <span className="asset-title">{asset ? asset.name : 'SpriteWalk'}</span>
+            <span className="asset-title">
+              {asset ? (characters.length > 1 ? projectName || asset.name : asset.name) : 'SpriteWalk'}
+            </span>
             {asset && (
               <>
                 <span className="header-divider" />
                 <div className="hud-inline">
                   <span className={`state-dot ${isMovingState ? 'moving' : ''}`} />
+                  {characters.length > 1 && activeCharacter && !previewClipId && (
+                    <>
+                      <strong>{activeCharacter.name}</strong>
+                      <span>·</span>
+                    </>
+                  )}
+                  {sets.length > 1 && !previewClipId && (
+                    <>
+                      <strong>{activeSet.name}</strong>
+                      <span>·</span>
+                    </>
+                  )}
                   <span>{hud.activeClipName}</span>
                   <span>
                     {hud.frameIndex}/{hud.frameCount}
@@ -1019,6 +1719,36 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 className="header-btn"
+                onClick={() => setLibraryOpen(true)}
+                title="Open personal saved library"
+              >
+                <FolderOpen size={13} /> Library
+                {libraryItems.length > 0 && (
+                  <span className="header-count-pill">{libraryItems.length}</span>
+                )}
+              </button>
+              <button
+                type="button"
+                className="header-btn"
+                disabled={!asset}
+                onClick={() => void handleSaveToLibrary(false)}
+                title={
+                  autoSaveEnabled
+                    ? 'Auto-save is ON · Click or press Ctrl+S to save now'
+                    : 'Save to personal library (Ctrl+S)'
+                }
+              >
+                <Save size={13} />
+                {autoSaving
+                  ? 'Saving…'
+                  : activeLibraryId && !hasUnsavedChanges
+                    ? 'Saved'
+                    : 'Save'}
+                {asset && hasUnsavedChanges && !autoSaving && <span className="unsaved-dot" />}
+              </button>
+              <button
+                type="button"
+                className="header-btn"
                 disabled={!asset || asset.clips.length === 0}
                 onClick={() =>
                   setGifExportClipId(previewClipId ?? asset?.clips[0]?.id ?? null)
@@ -1067,6 +1797,9 @@ export const App: React.FC = () => {
               sets={sets}
               activeSetId={activeSet.id}
               onSelectSet={handleSelectSet}
+              characters={characters}
+              activeCharacterId={activeCharacter?.id ?? ''}
+              onSelectCharacter={handleSelectCharacter}
               settings={settings}
               previewClipId={previewClipId}
               onClearPreviewClip={() => setPreviewClipId(null)}
@@ -1133,6 +1866,15 @@ export const App: React.FC = () => {
                       >
                         <Grid3X3 size={14} /> Slice PNG Sheet
                       </button>
+                      {libraryItems.length > 0 && (
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          onClick={() => setLibraryOpen(true)}
+                        >
+                          <FolderOpen size={14} /> My Library ({libraryItems.length})
+                        </button>
+                      )}
                     </div>
                     <div className="empty-demos">
                       <span>Or try a demo:</span>
@@ -1176,14 +1918,24 @@ export const App: React.FC = () => {
         {!settings.clientMode && sidebarOpen && (
           <Sidebar
             asset={asset}
+            characters={characters}
+            activeCharacterId={activeCharacter?.id ?? ''}
             sets={sets}
             activeSetId={activeSet.id}
             mapping={mapping}
             settings={settings}
             previewClipId={previewClipId}
             errorMsg={errorMsg}
-            onImportFiles={handleImportFiles}
-            onOpenSpriteSheetSlicer={(file) => setSlicerFile(file)}
+            onImportFiles={(files) => void handleImportFiles(files, false)}
+            onAddCharacterFiles={handleAddCharacterFiles}
+            onSelectCharacter={handleSelectCharacter}
+            onRenameCharacter={handleRenameCharacter}
+            onDeleteCharacter={handleDeleteCharacter}
+            onReorderCharacters={handleReorderCharacters}
+            onOpenSpriteSheetSlicer={(file) => {
+              setSlicerDefaultAddChar(false);
+              setSlicerFile(file);
+            }}
             onAddClipFiles={handleAddClipFiles}
             onLoadDemo={handleLoadDemo}
             onSelectPreviewClip={setPreviewClipId}
@@ -1202,14 +1954,43 @@ export const App: React.FC = () => {
         )}
       </div>
 
+      {!lockedClientMode && libraryOpen && (
+        <LibraryModal
+          items={libraryItems}
+          cloudLinks={cloudLinks}
+          activeProjectId={activeLibraryId}
+          hasActiveAsset={Boolean(asset)}
+          hasUnsavedChanges={hasUnsavedChanges}
+          autoSaveEnabled={autoSaveEnabled}
+          onToggleAutoSave={handleToggleAutoSave}
+          onClose={() => setLibraryOpen(false)}
+          onNewBlank={handleNewBlankProject}
+          onSaveCurrent={() => void handleSaveToLibrary(false)}
+          onSaveAsNew={() => void handleSaveToLibrary(true)}
+          onLoadProject={(id) => void handleLoadFromLibrary(id)}
+          onRenameProject={(id, name) => void handleRenameLibrary(id, name)}
+          onDuplicateProject={(id) => void handleDuplicateLibrary(id)}
+          onDeleteProject={(id) => void handleDeleteLibrary(id)}
+          onDeleteSelectedProjects={(ids) => void handleDeleteSelectedLibrary(ids)}
+          onDeleteCloudLink={handleDeleteCloudLink}
+          onExportSingle={(id) => void handleExportSingleLibrary(id)}
+          onExportAllBackup={() => void handleExportAllLibrary()}
+          onImportBackup={(records) => void handleImportLibraryBackup(records)}
+        />
+      )}
+
       {!lockedClientMode && shareOpen && asset && (
         <ShareModal
+          projectName={projectName || asset.name}
           asset={asset}
           sets={sets}
           activeSetId={activeSet.id}
+          characters={characters}
+          activeCharacterId={activeCharacter?.id ?? ''}
           settings={settings}
           onClose={() => setShareOpen(false)}
           onEnterClientMode={() => updateSettings({ clientMode: true })}
+          onCloudLinkCreated={(link) => void handleCloudLinkCreated(link)}
         />
       )}
 
@@ -1225,7 +2006,12 @@ export const App: React.FC = () => {
       {!lockedClientMode && slicerFile && (
         <SpriteSheetSlicerModal
           file={slicerFile}
-          onClose={() => setSlicerFile(null)}
+          hasExistingCharacter={Boolean(asset)}
+          defaultAddCharacter={slicerDefaultAddChar}
+          onClose={() => {
+            setSlicerFile(null);
+            setSlicerDefaultAddChar(false);
+          }}
           onApply={handleApplySlicedSheet}
         />
       )}
