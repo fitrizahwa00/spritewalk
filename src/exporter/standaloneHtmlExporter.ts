@@ -35,13 +35,40 @@ export function generateStandaloneShowcaseHtml(bundle: SerializedShowcaseBundle)
   .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
   .title { font-weight: 600; font-size: 13px; color: #09090b; white-space: nowrap; }
   .meta { font-size: 11.5px; color: #71717a; font-family: ui-monospace, SFMono-Regular, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .controls { display: flex; align-items: center; gap: 10px; font-size: 12px; color: #52525b; }
-  .controls label { display: inline-flex; align-items: center; gap: 6px; }
+  .controls { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #52525b; }
+  .controls label { display: inline-flex; align-items: center; gap: 5px; }
   select, input[type="range"] { accent-color: #18181b; }
   select {
     height: 28px; background: #f8f8f9; color: #09090b; border: 1px solid rgba(0,0,0,0.12);
     border-radius: 7px; padding: 0 8px; font-size: 12px; outline: none;
   }
+  .top-btn {
+    height: 28px; padding: 0 10px; border-radius: 7px; border: 1px solid rgba(0,0,0,0.12);
+    background: #f8f8f9; color: #09090b; font-size: 12px; font-weight: 500; cursor: pointer;
+  }
+  .top-btn.active { background: #18181b; color: #fafafa; border-color: transparent; }
+  .tuning-pop {
+    position: fixed; top: 54px; right: 12px; width: 270px; max-width: calc(100vw - 24px);
+    background: #ffffff; border: 1px solid rgba(0,0,0,0.14); border-radius: 12px;
+    box-shadow: 0 14px 36px rgba(0,0,0,0.18); z-index: 40; display: none; overflow: hidden;
+  }
+  .tuning-pop.open { display: block; }
+  .tuning-head {
+    display: flex; align-items: center; justify-content: space-between; padding: 10px 12px;
+    border-bottom: 1px solid rgba(0,0,0,0.08); font-size: 12px; font-weight: 600;
+  }
+  .tuning-body { display: flex; flex-direction: column; gap: 11px; padding: 12px; }
+  .tuning-row { display: flex; flex-direction: column; gap: 5px; }
+  .tuning-row-top { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: #52525b; }
+  .tuning-num {
+    display: inline-flex; align-items: center; height: 26px; border-radius: 6px;
+    border: 1px solid rgba(0,0,0,0.14); background: #f8f8f9; padding-right: 6px;
+  }
+  .tuning-num input {
+    width: 52px; height: 100%; border: none; background: transparent; color: #09090b;
+    font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px; text-align: right; outline: none; padding-right: 3px;
+  }
+  .tuning-num span { font-size: 10px; color: #71717a; font-family: ui-monospace, SFMono-Regular, monospace; }
   .stage-wrap { position: relative; flex: 1; min-height: 0; }
   canvas { width: 100%; height: 100%; display: block; image-rendering: pixelated; -webkit-user-drag: none; }
   .pill-btn {
@@ -116,7 +143,7 @@ export function generateStandaloneShowcaseHtml(bundle: SerializedShowcaseBundle)
     </div>
     <div class="controls">
       <label>Zoom <input id="zoom" type="range" min="1" max="10" step="1" /></label>
-      <label>Speed <input id="speed" type="range" min="0.25" max="2.5" step="0.05" /></label>
+      <button id="tuning-btn" class="top-btn" type="button">Speed</button>
       <select id="bg">
         <option value="grid-dark">Dark Grid</option>
         <option value="grid-light">Light Grid</option>
@@ -125,6 +152,35 @@ export function generateStandaloneShowcaseHtml(bundle: SerializedShowcaseBundle)
         <option value="solid-dark">Solid Dark</option>
         <option value="solid-light">Solid Light</option>
       </select>
+    </div>
+  </div>
+  <div id="tuning-pop" class="tuning-pop">
+    <div class="tuning-head">
+      <span>Speed &amp; Timing</span>
+      <button id="tuning-reset" class="top-btn" type="button" style="height:22px;padding:0 8px;font-size:11px">Reset</button>
+    </div>
+    <div class="tuning-body">
+      <div class="tuning-row">
+        <div class="tuning-row-top">
+          <span>Walk Speed</span>
+          <div class="tuning-num"><input id="walkspeed-num" type="number" min="5" max="500" /><span>px/s</span></div>
+        </div>
+        <input id="walkspeed-range" type="range" min="10" max="220" step="5" />
+      </div>
+      <div class="tuning-row">
+        <div class="tuning-row-top">
+          <span>Idle Timing</span>
+          <div class="tuning-num"><input id="idlems-num" type="number" min="0" max="10000" placeholder="auto" /><span>ms</span></div>
+        </div>
+        <input id="idlems-range" type="range" min="50" max="2000" step="10" />
+      </div>
+      <div class="tuning-row">
+        <div class="tuning-row-top">
+          <span>Walk Timing</span>
+          <div class="tuning-num"><input id="walkms-num" type="number" min="0" max="10000" placeholder="auto" /><span>ms</span></div>
+        </div>
+        <input id="walkms-range" type="range" min="30" max="1000" step="10" />
+      </div>
     </div>
   </div>
   <div class="stage-wrap">
@@ -151,8 +207,16 @@ const BUNDLE = ${safeJson};
   const ctx = canvas.getContext('2d');
   const hudEl = document.getElementById('hud');
   const zoomEl = document.getElementById('zoom');
-  const speedEl = document.getElementById('speed');
   const bgEl = document.getElementById('bg');
+  const tuningBtn = document.getElementById('tuning-btn');
+  const tuningPop = document.getElementById('tuning-pop');
+  const tuningReset = document.getElementById('tuning-reset');
+  const walkSpeedNum = document.getElementById('walkspeed-num');
+  const walkSpeedRange = document.getElementById('walkspeed-range');
+  const idleMsNum = document.getElementById('idlems-num');
+  const idleMsRange = document.getElementById('idlems-range');
+  const walkMsNum = document.getElementById('walkms-num');
+  const walkMsRange = document.getElementById('walkms-range');
   const padEl = document.getElementById('pad');
   const actionsEl = document.getElementById('actions');
   const charSwitcherEl = document.getElementById('char-switcher');
@@ -266,13 +330,62 @@ const BUNDLE = ${safeJson};
     mode: 'topdown', zoom: 5, moveSpeed: 40, runMultiplier: 1.6,
     animSpeed: 1, stage: 'grid-light', showShadow: true, allowDiagonal: false, enableJump: true
   }, BUNDLE.settings || {});
+  const defaultMoveSpeed = cfg.moveSpeed;
+  const overrides = { idleMs: undefined, walkMs: undefined };
+
+  function syncTuningUi() {
+    const g = (currentSet && currentSet.mapping && currentSet.mapping.groupDurationMs) || {};
+    const curIdle = overrides.idleMs !== undefined ? overrides.idleMs : g.idle;
+    const curWalk = overrides.walkMs !== undefined ? overrides.walkMs : g.walk;
+    walkSpeedNum.value = String(cfg.moveSpeed);
+    walkSpeedRange.value = String(Math.max(10, Math.min(220, cfg.moveSpeed)));
+    idleMsNum.value = curIdle !== undefined && curIdle !== null ? String(curIdle) : '';
+    idleMsRange.value = String(Math.max(50, Math.min(2000, curIdle || 1000)));
+    walkMsNum.value = curWalk !== undefined && curWalk !== null ? String(curWalk) : '';
+    walkMsRange.value = String(Math.max(30, Math.min(1000, curWalk || 180)));
+  }
 
   zoomEl.value = cfg.zoom;
-  speedEl.value = cfg.animSpeed;
   bgEl.value = cfg.stage;
   zoomEl.oninput = () => cfg.zoom = Number(zoomEl.value);
-  speedEl.oninput = () => cfg.animSpeed = Number(speedEl.value);
   bgEl.onchange = () => cfg.stage = bgEl.value;
+  tuningBtn.onclick = (e) => {
+    e.stopPropagation();
+    tuningBtn.blur();
+    const isOpen = tuningPop.classList.toggle('open');
+    tuningBtn.classList.toggle('active', isOpen);
+    if (isOpen) syncTuningUi();
+  };
+  document.addEventListener('pointerdown', (e) => {
+    if (tuningPop.classList.contains('open') && !tuningPop.contains(e.target) && e.target !== tuningBtn) {
+      tuningPop.classList.remove('open');
+      tuningBtn.classList.remove('active');
+    }
+  });
+  walkSpeedRange.oninput = () => { cfg.moveSpeed = Number(walkSpeedRange.value); walkSpeedNum.value = walkSpeedRange.value; };
+  walkSpeedNum.oninput = () => {
+    const v = Number(walkSpeedNum.value);
+    if (Number.isFinite(v) && v >= 5 && v <= 500) { cfg.moveSpeed = Math.round(v); walkSpeedRange.value = String(Math.max(10, Math.min(220, cfg.moveSpeed))); }
+  };
+  idleMsRange.oninput = () => { overrides.idleMs = Number(idleMsRange.value); idleMsNum.value = idleMsRange.value; };
+  idleMsNum.oninput = () => {
+    if (idleMsNum.value.trim() === '') { overrides.idleMs = null; return; }
+    const v = Number(idleMsNum.value);
+    if (Number.isFinite(v) && v >= 0 && v <= 10000) { overrides.idleMs = Math.round(v); idleMsRange.value = String(Math.max(50, Math.min(2000, overrides.idleMs))); }
+  };
+  walkMsRange.oninput = () => { overrides.walkMs = Number(walkMsRange.value); walkMsNum.value = walkMsRange.value; };
+  walkMsNum.oninput = () => {
+    if (walkMsNum.value.trim() === '') { overrides.walkMs = null; return; }
+    const v = Number(walkMsNum.value);
+    if (Number.isFinite(v) && v >= 0 && v <= 10000) { overrides.walkMs = Math.round(v); walkMsRange.value = String(Math.max(30, Math.min(1000, overrides.walkMs))); }
+  };
+  tuningReset.onclick = () => {
+    cfg.moveSpeed = defaultMoveSpeed;
+    overrides.idleMs = undefined;
+    overrides.walkMs = undefined;
+    syncTuningUi();
+  };
+  syncTuningUi();
 
   const keys = new Set();
   const vkeys = new Set();
@@ -378,7 +491,12 @@ const BUNDLE = ${safeJson};
       const m = currentSet.mapping;
       const sFlip = (slot) => Boolean(m.flipSlots && m.flipSlots[slot]);
       const sLim = (slot) => (m.slotFrameLimit && m.slotFrameLimit[slot]) || undefined;
-      const gDur = m.groupDurationMs || {};
+      const baseDur = m.groupDurationMs || {};
+      const gDur = {
+        idle: overrides.idleMs !== undefined ? (overrides.idleMs === null ? undefined : overrides.idleMs) : baseDur.idle,
+        walk: overrides.walkMs !== undefined ? (overrides.walkMs === null ? undefined : overrides.walkMs) : baseDur.walk,
+        run: baseDur.run
+      };
       const flipForLeft = m.defaultFacing === 'right';
       const defFlip = (d) => m.autoFlipHorizontal ? (d === 'left' ? flipForLeft : d === 'right' ? !flipForLeft : false) : false;
 

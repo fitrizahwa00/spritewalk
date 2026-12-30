@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Eye,
   Film,
@@ -53,6 +53,7 @@ import { ShareModal } from './components/ShareModal';
 import { SpriteSheetSlicerModal } from './components/SpriteSheetSlicerModal';
 import { GifExportModal } from './components/GifExportModal';
 import { LibraryModal } from './components/LibraryModal';
+import { ClientTuningPopover } from './components/ClientTuningPopover';
 import {
   deleteLibraryProject,
   deleteLibraryProjects,
@@ -268,6 +269,11 @@ export const App: React.FC = () => {
   const [gifExportClipId, setGifExportClipId] = useState<string | null>(null);
   const [slicerFile, setSlicerFile] = useState<File | null>(null);
   const [slicerDefaultAddChar, setSlicerDefaultAddChar] = useState(false);
+  const [clientOverride, setClientOverride] = useState<{
+    moveSpeed?: number;
+    idleMs?: number | null;
+    walkMs?: number | null;
+  }>({});
   const [loadingCloud, setLoadingCloud] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [globalDrag, setGlobalDrag] = useState(false);
@@ -1563,6 +1569,40 @@ export const App: React.FC = () => {
 
   const isMovingState = hud.stateLabel !== 'Idle';
 
+  const hasClientOverride =
+    clientOverride.moveSpeed !== undefined ||
+    clientOverride.idleMs !== undefined ||
+    clientOverride.walkMs !== undefined;
+
+  const effectiveSettings: ViewerSettings = useMemo(() => {
+    if (settings.clientMode && clientOverride.moveSpeed !== undefined) {
+      return { ...settings, moveSpeed: clientOverride.moveSpeed };
+    }
+    return settings;
+  }, [settings, clientOverride.moveSpeed]);
+
+  const effectiveMapping: AnimationMapping = useMemo(() => {
+    if (
+      settings.clientMode &&
+      (clientOverride.idleMs !== undefined || clientOverride.walkMs !== undefined)
+    ) {
+      const nextGroup = { ...(mapping.groupDurationMs ?? {}) };
+      if (clientOverride.idleMs !== undefined) {
+        if (clientOverride.idleMs === null) delete nextGroup.idle;
+        else nextGroup.idle = clientOverride.idleMs;
+      }
+      if (clientOverride.walkMs !== undefined) {
+        if (clientOverride.walkMs === null) delete nextGroup.walk;
+        else nextGroup.walk = clientOverride.walkMs;
+      }
+      return {
+        ...mapping,
+        groupDurationMs: nextGroup,
+      };
+    }
+    return mapping;
+  }, [settings.clientMode, mapping, clientOverride.idleMs, clientOverride.walkMs]);
+
   return (
     <div
       className={`app-shell ${lockedClientMode ? 'locked-client' : ''}`}
@@ -1693,6 +1733,24 @@ export const App: React.FC = () => {
                   <Plus size={13} />
                 </button>
               </div>
+              {asset && (
+                <ClientTuningPopover
+                  moveSpeed={effectiveSettings.moveSpeed}
+                  idleMs={effectiveMapping.groupDurationMs?.idle}
+                  walkMs={effectiveMapping.groupDurationMs?.walk}
+                  isModified={hasClientOverride}
+                  onChangeMoveSpeed={(val) =>
+                    setClientOverride((prev) => ({ ...prev, moveSpeed: val }))
+                  }
+                  onChangeIdleMs={(val) =>
+                    setClientOverride((prev) => ({ ...prev, idleMs: val ?? null }))
+                  }
+                  onChangeWalkMs={(val) =>
+                    setClientOverride((prev) => ({ ...prev, walkMs: val ?? null }))
+                  }
+                  onReset={() => setClientOverride({})}
+                />
+              )}
               <select
                 className="header-select"
                 value={settings.stage}
@@ -1718,7 +1776,10 @@ export const App: React.FC = () => {
                 <button
                   type="button"
                   className="header-btn"
-                  onClick={() => updateSettings({ clientMode: false })}
+                  onClick={() => {
+                    setClientOverride({});
+                    updateSettings({ clientMode: false });
+                  }}
                 >
                   <SlidersHorizontal size={13} /> Studio
                 </button>
@@ -1832,14 +1893,14 @@ export const App: React.FC = () => {
           {asset ? (
             <StageCanvas
               asset={asset}
-              mapping={mapping}
+              mapping={effectiveMapping}
               sets={sets}
               activeSetId={activeSet.id}
               onSelectSet={handleSelectSet}
               characters={characters}
               activeCharacterId={activeCharacter?.id ?? ''}
               onSelectCharacter={handleSelectCharacter}
-              settings={settings}
+              settings={effectiveSettings}
               previewClipId={previewClipId}
               onClearPreviewClip={() => setPreviewClipId(null)}
               onHudUpdate={setHud}
